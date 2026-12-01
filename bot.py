@@ -1,22 +1,22 @@
 """Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions)."""
-import json, os, re, time, html, traceback, requests
-import media, gdrive, agent
+import json, os, time, html, traceback, requests
+import datetime as dt
+import media, gdrive
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 GEMINI = os.environ.get("GEMINI_API_KEY", "")
 OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "")
 GROQ = os.environ.get("GROQ_API_KEY", "")
+OR_MODELS = os.environ.get("OPENROUTER_MODELS", "deepseek/deepseek-chat-v3-0324:free,meta-llama/llama-3.3-70b-instruct:free,qwen/qwen-2.5-72b-instruct:free").split(",")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
 OWNER = int(os.environ.get("OWNER_ID") or "7413273768")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", str(5 * 3600 + 40 * 60)))
 TG = f"https://api.telegram.org/bot{TOKEN}"
 
-HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — अब कई AI मॉडल से चलने वाला agent।\n\n"
-        "• कुछ भी पूछिए — विस्तार से हिंदी में जवाब, ज़रूरत हो तो इंटरनेट पर खोजकर।\n"
-        "• काम बताइए — जैसे 'इस साइट पर फ़ॉर्म भर दो', 'आज की बिहार vacancy बताओ'। captcha/OTP/final submit पर मैं आपसे पूछूँगा।\n"
-        "• फोटो/PDF भेजिए — पढ़कर समझाऊँगा या सवाल हल करूँगा।\n"
-        "• /models — मॉडल सूची, /model kimi — मॉडल चुनें (auto = अपने-आप)\n"
-        "• याद रखो … — बात याद रखूँगा, /yaad — याद देखें, /reset — बातचीत नई\n"
+HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ।\n\n"
+        "• कुछ भी पूछिए — मैं हिंदी में जवाब दूँगा।\n"
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
         "  उदाहरण: /mcq इतिहास MJC-4 | पुनर्जागरण | 25\n"
         "  → उत्तर व व्याख्या सहित PDF\n"
@@ -26,6 +26,9 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — अब �
         "• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
         "  या /video के बाद नई लाइन में अपनी पूरी स्क्रिप्ट\n"
         "• /drive (किसी फ़ाइल/वीडियो पर reply करके) → Google Drive पर डालकर लिंक\n"
+        "• /story टॉपिक | सीन — कहानी/डॉक्यूमेंट्री वीडियो (अशोक वाले वीडियो जैसा)\n"
+        "• /oneshot अध्याय — पूरा वन-शॉट: हिंदी अर्थ + MCQ + लघु + दीर्घ प्रश्न (मानव रोग वाले जैसा)\n"
+        "• /daily — रोज़ 12:10 PM का वीडियो: /daily list, /daily add टॉपिक, /daily off, /daily on, /daily now\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -35,19 +38,23 @@ def send(chat, text):
     for i in range(0, len(text), 4000):
         tg("sendMessage", data={"chat_id": chat, "text": text[i:i+4000]})
 
+def _gemini(prompt, as_json):
+    body = {"contents": [{"parts": [{"text": prompt}]}]}
+    if as_json:
+        body["generationConfig"] = {"responseMimeType": "application/json"}
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
+                      params={"key": GEMINI}, json=body, timeout=300).json()
+    return r["candidates"][0]["content"]["parts"][0]["text"]
 
-def send_html(chat, text):
-    """Agent answers: Telegram HTML (code blocks). Falls back to plain text if Telegram rejects it."""
-    parts, cur = [], ""
-    for block in re.split(r"(<pre>.*?</pre>)", text, flags=re.S):
-        if len(cur) + len(block) > 3900 and cur:
-            parts.append(cur); cur = ""
-        cur += block
-    if cur: parts.append(cur)
-    for p in parts:
-        r = tg("sendMessage", data={"chat_id": chat, "text": p, "parse_mode": "HTML"})
-        if not r.get("ok"):
-            send(chat, html.unescape(re.sub(r"<[^>]+>", "", p)))
+def _openai_style(url, key, model, prompt, as_json):
+    if as_json:
+        prompt += "\nReturn ONLY valid JSON, no markdown."
+    r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=300,
+                      json={"model": model, "messages": [{"role": "user", "content": prompt}]}).json()
+    out = r["choices"][0]["message"]["content"].strip()
+    if as_json and out.startswith("```"):
+        out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
+    return out
 
 def send_file(chat, path, method, field, caption="", always_drive=False):
     """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent."""
@@ -73,8 +80,24 @@ def download(file_id, out):
     return out
 
 def gemini(prompt, as_json=False):
-    """Old name kept: now uses all Vyom Gateway models with fallback."""
-    return agent.simple(prompt, as_json)
+    """AI call with automatic fallback: Gemini -> OpenRouter (free models) -> Groq."""
+    chain = []
+    if GEMINI: chain.append(("Gemini", lambda: _gemini(prompt, as_json)))
+    if OPENROUTER:
+        for m in OR_MODELS:
+            chain.append((f"OpenRouter {m}", lambda m=m: _openai_style(
+                "https://openrouter.ai/api/v1/chat/completions", OPENROUTER, m.strip(), prompt, as_json)))
+    if GROQ: chain.append(("Groq", lambda: _openai_style(
+        "https://api.groq.com/openai/v1/chat/completions", GROQ, GROQ_MODEL, prompt, as_json)))
+    errs = []
+    for name, fn in chain:
+        try:
+            out = fn()
+            if as_json: json.loads(out)
+            return out
+        except Exception as e:
+            errs.append(f"{name}: {e}"); print("fallback", name, e)
+    raise RuntimeError("सभी AI सेवाएँ विफल: " + " | ".join(errs)[:500])
 
 def make_mcq_pdf(subject, topic, n):
     prompt = (f"You are an expert Bihar university (LNMU) exam setter. Create exactly {n} high-quality "
@@ -101,16 +124,70 @@ def make_mcq_pdf(subject, topic, n):
     HTML(string=doc).write_pdf(path)
     return path, len(items)
 
+DAILY_DEFAULT = ["मानव रोग एवं स्वास्थ्य", "ध्वनि", "प्रकाश", "विद्युत धारा", "चुंबकत्व", "मानव पाचन तंत्र", "कोशिका",
+    "अम्ल क्षार एवं लवण", "धातु एवं अधातु", "मौर्य साम्राज्य", "गुप्त साम्राज्य", "1857 की क्रांति", "भारतीय संविधान की प्रस्तावना",
+    "मौलिक अधिकार", "बिहार का भूगोल", "भारत की नदियाँ", "जलवायु परिवर्तन", "आपदा प्रबंधन", "पर्यावरण एवं पारिस्थितिकी", "कंप्यूटर की मूल बातें"]
+_daily = None
+
+def daily_state():
+    global _daily
+    if _daily is None:
+        _daily = {"on": True, "time": "12:10", "topics": list(DAILY_DEFAULT), "i": 0, "last": ""}
+        try:
+            if gdrive.enabled():
+                got = gdrive.read_json("daily_state.json")
+                if got: _daily.update(got)
+        except Exception: traceback.print_exc()
+    return _daily
+
+def save_daily():
+    try:
+        if gdrive.enabled(): gdrive.write_json("daily_state.json", _daily)
+    except Exception: traceback.print_exc()
+
+def produce(chat, kind, topic, n=None):
+    """kind: story | oneshot | slides. Makes video + thumbnail + YouTube text, sends to Telegram/Drive."""
+    say = lambda t: send(chat, t)
+    if kind == "story":
+        say(f"✍️ '{topic}' की कहानी लिख रहा हूँ…")
+        sc = media.make_story(gemini, topic, min(n or 12, 20)); style, tag = "story", "पूरी कहानी"
+    elif kind == "oneshot":
+        sc = media.make_oneshot(gemini, topic, progress=say); style, tag = "slides", "ONE SHOT"
+    else:
+        sc = media.make_script(gemini, topic, min(n or 8, 20)); style, tag = "slides", "REVISION"
+    path, full, wd = media.make_any_video(sc, style=style, progress=say, shrink=not gdrive.enabled())
+    title = sc.get("title", topic)
+    send_file(chat, path, "sendVideo", "video", f"🎬 {title}"[:1000], always_drive=True)
+    try:
+        th = media.thumbnail(title, media.get_image(topic + ", dramatic cover art", wd + "/th.jpg"), wd + "/thumb.png", tag)
+        with open(th, "rb") as f:
+            tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 थंबनेल"}, files={"photo": ("thumb.png", f)})
+    except Exception as e: say(f"थंबनेल नहीं बना: {e}")
+    meta = media.youtube_meta(gemini, title, topic)
+    say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
+    for i in range(0, len(full), 3900):
+        say(("📜 स्क्रिप्ट:\n\n" if i == 0 else "") + full[i:i+3900])
+
+def daily_tick():
+    st = daily_state()
+    now = dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+    today = now.strftime("%Y-%m-%d")
+    if not st["on"] or st["last"] == today or now.strftime("%H:%M") < st["time"]: return
+    if now.hour >= 20: return
+    topic = st["topics"][st["i"] % len(st["topics"])]
+    st["last"], st["i"] = today, st["i"] + 1; save_daily()
+    kind = "story" if st["i"] % 3 == 0 else "oneshot"
+    send(OWNER, f"⏰ आज का वीडियो ({today}): {topic} — {'कहानी' if kind=='story' else 'वन-शॉट'}")
+    try: produce(OWNER, kind, topic)
+    except Exception as e: traceback.print_exc(); send(OWNER, f"⚠️ आज का वीडियो नहीं बना: {e}")
+
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
     if text.startswith("/id"):
         return send(chat, f"आपका ID: {uid}")
     if OWNER and uid != OWNER:
         return send(chat, "माफ़ कीजिए, यह bot निजी है।")
-    if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
-        m = agent.load_mem(); m["facts"].append(text.split(maxsplit=2)[-1]); agent.save_mem(m)
-        return send(chat, "✅ याद कर लिया।")
-    if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
+    if text in ("/start", "/help", ""):
         return send(chat, HELP)
     if text.startswith("/audio"):
         body = text[6:].strip() or (msg.get("reply_to_message") or {}).get("text", "")
@@ -139,6 +216,27 @@ def handle(msg):
         src = download(fobj["file_id"], "/tmp/" + (fobj.get("file_name") or f"file_{int(time.time())}"))
         fid, view, dl = gdrive.upload(src, mime=fobj.get("mime_type", "application/octet-stream"))
         return send(chat, f"📁 {view}\n⬇️ {dl}")
+    if text.startswith("/story"):
+        parts = [p.strip() for p in text[6:].split("|")]
+        if not parts[0]: return send(chat, "ऐसे लिखिए: /story कलिंग युद्ध और अशोक | 12")
+        return produce(chat, "story", parts[0], int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 12)
+    if text.startswith("/oneshot"):
+        topic = text[8:].strip()
+        if not topic: return send(chat, "ऐसे लिखिए: /oneshot मानव रोग एवं स्वास्थ्य")
+        return produce(chat, "oneshot", topic)
+    if text.startswith("/daily"):
+        st, arg = daily_state(), text[6:].strip()
+        if arg.startswith("add"):
+            t = arg[3:].strip(); st["topics"].insert(st["i"] % max(1, len(st["topics"])), t); save_daily()
+            return send(chat, f"✅ अगला दैनिक वीडियो: {t}")
+        if arg in ("off", "on"):
+            st["on"] = arg == "on"; save_daily(); return send(chat, f"दैनिक वीडियो {'चालू' if st['on'] else 'बंद'}")
+        if arg.startswith("time"):
+            st["time"] = arg[4:].strip() or "12:10"; save_daily(); return send(chat, f"⏰ समय: {st['time']} IST")
+        if arg == "now":
+            st["last"] = ""; st["time"] = "00:00"; daily_tick(); st["time"] = "12:10"; save_daily(); return
+        nxt = [st["topics"][(st["i"] + k) % len(st["topics"])] for k in range(5)]
+        return send(chat, f"⏰ रोज़ {st['time']} IST · {'चालू' if st['on'] else 'बंद'}\nअगले 5: " + ", ".join(nxt))
     if text.startswith("/script"):
         topic = text[7:].strip()
         if not topic: return send(chat, "ऐसे लिखिए: /script ध्वनि अध्याय one shot")
@@ -171,85 +269,25 @@ def handle(msg):
             tg("sendDocument", data={"chat_id": chat, "caption": f"{parts[0]} · {parts[1]} · {k} MCQ"},
                files={"document": (os.path.basename(path), f, "application/pdf")})
         return
-    if text.startswith("/models"):
-        ms = agent.all_models(); cur = agent.load_mem().get("model", "auto")
-        return send(chat, f"अभी: {cur}\n\n" + "\n".join(f"• {k} → {v}" for k, v in ms.items()) + "\n\nबदलें: /model kimi  (या /model auto)")
-    if text.startswith("/model"):
-        name = text[6:].strip() or "auto"
-        if name != "auto" and name not in agent.all_models():
-            return send(chat, "यह मॉडल सूची में नहीं है। /models देखें।")
-        m = agent.load_mem(); m["model"] = name; agent.save_mem(m)
-        return send(chat, f"✅ मॉडल: {name}")
-    if text.startswith("/yaad"):
-        f = agent.load_mem()["facts"]
-        return send(chat, "\n".join(f"{i}. {x}" for i, x in enumerate(f, 1)) or "अभी कुछ याद नहीं है।")
-    if text.startswith("/bhulo"):
-        m = agent.load_mem(); m["facts"] = []; agent.save_mem(m); return send(chat, "सब याद मिटा दी।")
-    if text.startswith("/reset"):
-        m = agent.load_mem(); m["history"].pop(str(chat), None); agent.save_mem(m); return send(chat, "नई बातचीत शुरू।")
-    images, files = [], {}
-    if msg.get("photo"):
-        images.append(open(download(msg["photo"][-1]["file_id"], f"/tmp/ph_{int(time.time())}.jpg"), "rb").read())
-        text = msg.get("caption", "") or text
-    if msg.get("document"):
-        d = msg["document"]; name = d.get("file_name") or f"file_{int(time.time())}"
-        p = download(d["file_id"], "/tmp/" + name); files[name] = p
-        text = msg.get("caption", "") or text
-        if name.lower().endswith(".pdf"):
-            os.system(f"pdftotext -layout '{p}' /tmp/doc.txt")
-            text += "\n[PDF का text]\n" + open("/tmp/doc.txt", errors="ignore").read()[:12000]
     tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
-    send_html(chat, agent.run(IO(chat), text, chat, images=images, files=files))
-
-
-class IO:
-    """What the agent can do in this Telegram chat."""
-    def __init__(self, chat): self.chat = chat
-    def send(self, t): send(self.chat, t)
-    def typing(self): tg("sendChatAction", data={"chat_id": self.chat, "action": "typing"})
-    def photo(self, path, cap=""):
-        with open(path, "rb") as f: tg("sendPhoto", data={"chat_id": self.chat, "caption": cap[:1000]}, files={"photo": f})
-    def doc(self, path, cap=""): send_file(self.chat, path, "sendDocument", "document", cap)
-    def audio(self, path): send_file(self.chat, path, "sendAudio", "audio", "🎙")
-    def video(self, path, cap=""): send_file(self.chat, path, "sendVideo", "video", f"🎬 {cap}"[:1000], always_drive=True)
-    def mcq(self, subject, topic, n): return make_mcq_pdf(subject, topic, min(n, 60))
-    def ask(self, question, wait=900):
-        send(self.chat, "❓ " + question)
-        global OFFSET
-        end = time.time() + wait
-        while time.time() < end:
-            r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
-            for u in r.get("result", []):
-                OFFSET = u["update_id"] + 1
-                m = u.get("message") or {}
-                if m.get("chat", {}).get("id") != self.chat: continue
-                files = {}
-                if m.get("document"):
-                    d = m["document"]; nm = d.get("file_name") or f"file_{int(time.time())}"
-                    files[nm] = download(d["file_id"], "/tmp/" + nm)
-                if m.get("photo"):
-                    nm = f"photo_{int(time.time())}.jpg"; files[nm] = download(m["photo"][-1]["file_id"], "/tmp/" + nm)
-                return (m.get("text") or m.get("caption") or ""), files
-        return "(यूज़र ने 15 मिनट में जवाब नहीं दिया — काम रोक दो)", {}
-
-
-OFFSET = None
-
+    send(chat, gemini("Reply in simple Hindi (Devanagari). You are Smart Exam Sahayak, helper for "
+                      "Smart Exam Academy (Bihar university exam prep). User: " + text))
 
 def main():
-    global OFFSET
-    end = time.time() + RUN_SECONDS
+    end, offset = time.time() + RUN_SECONDS, None
     while time.time() < end:
         try:
-            r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
+            r = tg("getUpdates", data={"timeout": 50, "offset": offset})
             for u in r.get("result", []):
-                OFFSET = u["update_id"] + 1
+                offset = u["update_id"] + 1
                 if "message" in u:
                     try: handle(u["message"])
                     except Exception as e:
                         traceback.print_exc(); send(u["message"]["chat"]["id"], f"⚠️ गड़बड़ी: {e}")
         except Exception:
             traceback.print_exc(); time.sleep(5)
+        try: daily_tick()
+        except Exception: traceback.print_exc()
 
 if __name__ == "__main__":
     main()

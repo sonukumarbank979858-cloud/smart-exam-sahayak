@@ -231,3 +231,201 @@ def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None, s
         out = small
     full_script = "\n\n".join(f"[{i}] {s['heading']}\n{s['narration']}" for i, s in enumerate(slides, 1))
     return out, full_script
+
+
+# =====================================================================
+# Smart Exam Academy style (learned from the channel's own videos)
+#  A) STORY / DOCUMENTARY (e.g. "चंड अशोक से देवानांप्रिय अशोक", ~13 min):
+#     hook ("कभी उन्हें चंड अशोक कहते थे…") → background → turning point →
+#     cliff-hanger lines ("ये जानने के लिए अगले हिस्से में चलिए") → quotes from sources →
+#     legacy → "लाइक, शेयर, सब्सक्राइब". Full-screen pictures, slow zoom, caption strip.
+#  B) CHAPTER ONE-SHOT (e.g. "मानव रोग एवं स्वास्थ्य Chapter 13", ~1h20m):
+#     intro ("PDF का लिंक डिस्क्रिप्शन में है") → भाग 1 संपूर्ण हिंदी अर्थ
+#     (English term → "यानी" हिंदी अर्थ → परिभाषा → उदाहरण → "याद रखें" line) →
+#     भाग 2 MCQ (प्रश्न, 4 विकल्प, सोचने का समय, उत्तर + कारण) → भाग 3 लघु उत्तरीय →
+#     भाग 4 दीर्घ उत्तरीय (प्रश्न + पूरा उत्तर) → summary + CTA.
+# =====================================================================
+
+STORY_PROMPT = """You write documentary-style history/GK story videos for the Hindi YouTube channel "Smart Exam Academy".
+Topic: "{topic}". Make {n} scenes. Style rules:
+- Scene 1 = a gripping hook (a contrast or mystery), e.g. "कभी उन्हें चंड अशोक कहते थे… और फिर…".
+- Tell it chronologically like a storyteller: background, conflict, turning point, result, legacy.
+- Every 3-4 scenes end with a cliff-hanger line like "आगे क्या हुआ? ये जानने के लिए अगले हिस्से में चलिए।"
+- Use real dates, places, names, quotes from primary sources where they exist; say "मान्यता है" / "कहा जाता है" for uncertain facts.
+- Add 1-2 exam facts naturally ("परीक्षा के लिए याद रखें: …").
+- Last scene: lesson of the story + "वीडियो अच्छा लगे तो लाइक, शेयर और चैनल को सब्सक्राइब कीजिए।"
+Return JSON {{"title": str (YouTube title, Hindi + English mix, max 90 chars),
+"slides": [{{"heading": str (max 7 Hindi words, shown as caption), "points": [],
+"narration": str (90-140 spoken Hindi words, Devanagari, numbers in words),
+"image_prompt": str (English, cinematic historically accurate painting of this scene, no text)}}]}}"""
+
+
+def make_story(ai, topic, n=12):
+    d = json.loads(ai(STORY_PROMPT.format(topic=topic, n=n), as_json=True))
+    return d if isinstance(d, dict) else {"title": topic, "slides": d}
+
+
+ONESHOT_PARTS = {
+    "terms": """For the chapter "{topic}" ({level}) write PART 1 "संपूर्ण हिंदी अर्थ": the {n} most important terms.
+Teaching pattern for each: English term → "यानी" Hindi meaning → simple definition → 1-2 examples → one "याद रखें" line.
+Return JSON {{"slides": [{{"heading": "Term (हिंदी अर्थ)", "points": [definition short, example, "याद रखें: …"],
+"narration": 70-110 spoken Hindi words following the pattern, "image_prompt": English educational diagram/illustration, no text}}]}}""",
+    "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs (PYQ-style, syllabus based, mix easy/medium/hard).
+Return JSON {{"slides": [{{"heading": "प्रश्न: <question in Hindi>", "points": ["(A) …", "(B) …", "(C) …", "(D) …"],
+"answer": "(X) …", "narration": "read the question and all 4 options, then 'सोचिए… आपका उत्तर क्या है?' then 'सही उत्तर है … क्योंकि …' (60-100 Hindi words)",
+"image_prompt": English illustration for the question, no text}}]}}""",
+    "short": """For the chapter "{topic}" ({level}) write PART 3 "लघु उत्तरीय प्रश्न": {n} short-answer questions.
+Return JSON {{"slides": [{{"heading": "<question in Hindi>", "points": [3-4 short answer points],
+"narration": "प्रश्न पढ़ें, फिर 'उत्तर —' and a 60-90 word exam-ready answer", "image_prompt": English diagram, no text}}]}}""",
+    "long": """For the chapter "{topic}" ({level}) write PART 4 "दीर्घ उत्तरीय प्रश्न": {n} long-answer questions.
+Return JSON {{"slides": [{{"heading": "<question in Hindi>", "points": [4 key headings of the answer],
+"narration": "प्रश्न पढ़ें, फिर 'उत्तर —' with a 160-220 word structured exam answer (भूमिका, मुख्य बिंदु, निष्कर्ष)",
+"image_prompt": English diagram, no text}}]}}""",
+}
+PART_TITLES = {"terms": "भाग 1 · संपूर्ण हिंदी अर्थ", "mcq": "भाग 2 · महत्वपूर्ण MCQ",
+               "short": "भाग 3 · लघु उत्तरीय प्रश्न", "long": "भाग 4 · दीर्घ उत्तरीय प्रश्न"}
+
+
+def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, progress=None):
+    sizes = sizes or {"terms": 8, "mcq": 15, "short": 4, "long": 2}
+    slides = [{"heading": topic, "points": [PART_TITLES[k] for k in sizes if sizes[k]],
+               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {topic} का पूरा वन शॉट रिवीजन करेंगे — "
+                            "पहले सभी ज़रूरी शब्दों का हिंदी अर्थ, फिर महत्वपूर्ण MCQ, और अंत में लघु और दीर्घ उत्तरीय प्रश्न। "
+                            "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। तो चलिए शुरू करते हैं।",
+               "image_prompt": f"{topic}, educational cover illustration"}]
+    for k, n in sizes.items():
+        if not n: continue
+        if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
+        d = json.loads(ai(ONESHOT_PARTS[k].format(topic=topic, level=level, n=n), as_json=True))
+        part = d.get("slides", d) if isinstance(d, dict) else d
+        slides.append({"heading": PART_TITLES[k], "points": [], "kind": "section",
+                       "narration": f"तो चलिए अब शुरू करते हैं {PART_TITLES[k].replace('·', '—')}।",
+                       "image_prompt": f"{topic} {k}"})
+        for s in part:
+            nar = s.get("narration", "")
+            if k == "mcq" and s.get("answer") and "सही उत्तर" in nar:
+                q, a = nar.split("सही उत्तर", 1)
+                slides.append({**s, "narration": q + " … तीन, दो, एक…"})
+                slides.append({**s, "points": list(s.get("points", [])) + [f"✅ उत्तर: {s['answer']}"],
+                               "narration": "सही उत्तर" + a, "reuse_pic": True})
+                continue
+            if k == "mcq" and s.get("answer"):
+                s["points"] = list(s.get("points", [])) + [f"✅ उत्तर: {s['answer']}"]
+            slides.append(s)
+    slides.append({"heading": "रिवीजन पूरा!", "points": ["PDF लिंक डिस्क्रिप्शन में", "कमेंट में अपना स्कोर बताइए", "लाइक · शेयर · सब्सक्राइब"],
+                   "narration": f"तो दोस्तों, आज हमने {topic} का पूरा रिवीजन कर लिया। MCQ में आपके कितने सही हुए, कमेंट में ज़रूर बताइए। "
+                                "वीडियो अच्छा लगा हो तो लाइक, शेयर और चैनल को सब्सक्राइब कीजिए। धन्यवाद।",
+                   "image_prompt": "happy students studying, success"})
+    return {"title": f"{topic} | One Shot Revision | MCQ & Important Questions", "slides": slides}
+
+
+SECTION_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{W}px; height:{H}px;
+ background:linear-gradient(135deg,#ffd54f,#ff8f00); font-family:'Noto Sans Devanagari',sans-serif; color:#0b1d51;
+ display:flex; align-items:center; justify-content:center; text-align:center }}
+ h1 {{ font-size:72px; margin:0 }} .b {{ position:absolute; top:24px; left:40px; font-size:24px; font-weight:700 }}"""
+
+
+def section_png(title, out_png):
+    from weasyprint import HTML
+    pdf = out_png[:-4] + ".pdf"
+    HTML(string=f"<html><head><meta charset='utf-8'><style>{SECTION_CSS}</style></head><body>"
+                f"<div class='b'>Smart Exam Academy</div><h1>{html.escape(title)}</h1></body></html>").write_pdf(pdf)
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", str(H), pdf, out_png[:-4]])
+    return out_png
+
+
+def caption_png(text, out_png):
+    """transparent bottom caption strip for story scenes"""
+    from weasyprint import HTML
+    css = (f"@page {{ size:{W}px 120px; margin:0 }} body {{ margin:0; width:{W}px; height:120px; background:rgba(0,0,0,0.62);"
+           "font-family:'Noto Sans Devanagari',sans-serif; color:#fff; display:flex; align-items:center; padding:0 40px; box-sizing:border-box }"
+           ".t { font-size:40px; font-weight:700; border-left:8px solid #ffd54f; padding-left:16px }"
+           ".b { margin-left:auto; color:#ffd54f; font-size:22px; font-weight:700 }")
+    pdf = out_png[:-4] + ".pdf"
+    HTML(string=f"<html><head><meta charset='utf-8'><style>{css}</style></head><body><div class='t'>{html.escape(text)}</div>"
+                f"<div class='b'>Smart Exam Academy</div></body></html>").write_pdf(pdf)
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", "120", pdf, out_png[:-4]])
+    return out_png
+
+
+def story_clip(pic, cap, audio, out, idx):
+    """full-screen picture with slow Ken-Burns zoom + caption strip"""
+    d = duration(audio) + 0.6
+    frames = int(d * 25)
+    z = ("z='min(zoom+0.0006,1.18)'" if idx % 2 else "z='if(eq(on,0),1.18,max(zoom-0.0006,1.0))'")
+    fc = (f"[0:v]scale=2560:2560:force_original_aspect_ratio=increase,crop=2560:1440,"
+          f"zoompan={z}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps=25[bg];"
+          f"[bg][1:v]overlay=0:{H-120}:shortest=1,format=yuv420p,fade=t=in:st=0:d=0.5,fade=t=out:st={d-0.5:.2f}:d=0.5[v]")
+    run(["ffmpeg", "-y", "-loop", "1", "-t", f"{d:.2f}", "-i", pic, "-loop", "1", "-t", f"{d:.2f}", "-i", cap, "-i", audio,
+         "-filter_complex", fc, "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+         "-r", "25", "-c:a", "aac", "-b:a", "128k", "-af", "apad", "-t", f"{d:.2f}", out])
+    return out
+
+
+def section_clip(png, audio, out):
+    d = duration(audio) + 0.8
+    run(["ffmpeg", "-y", "-loop", "1", "-t", f"{d:.2f}", "-i", png, "-i", audio, "-vf",
+         f"zoompan=z='min(zoom+0.0007,1.08)':d={int(d*25)}:s={W}x{H}:fps=25,format=yuv420p,fade=t=in:st=0:d=0.4",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-r", "25", "-c:a", "aac", "-b:a", "128k",
+         "-af", "apad", "-t", f"{d:.2f}", out])
+    return out
+
+
+def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=None, shrink=True):
+    """style: 'slides' (text left + animated picture right) or 'story' (full-screen picture + caption)."""
+    wd = tempfile.mkdtemp(prefix="vid_")
+    slides, title = script["slides"], script.get("title", "")
+    clips = []
+    for i, s in enumerate(slides, 1):
+        if progress and (i == 1 or i % 5 == 0): progress(f"🎬 सीन {i}/{len(slides)} बन रहा है…")
+        a = tts(s["narration"], f"{wd}/a{i}.mp3", voice, rate)
+        if s.get("kind") == "section":
+            clips.append(section_clip(section_png(s["heading"], f"{wd}/s{i}.png"), a, f"{wd}/c{i}.mp4")); continue
+        pic = f"{wd}/p{i-1}.jpg" if s.get("reuse_pic") and os.path.exists(f"{wd}/p{i-1}.jpg") else \
+            get_image(s.get("image_prompt", s.get("heading", "")), f"{wd}/p{i}.jpg")
+        if s.get("reuse_pic"): run(["cp", pic, f"{wd}/p{i}.jpg"]); pic = f"{wd}/p{i}.jpg"
+        if style == "story":
+            clips.append(story_clip(pic, caption_png(s.get("heading", ""), f"{wd}/cap{i}.png"), a, f"{wd}/c{i}.mp4", i))
+        else:
+            clips.append(slide_clip(slide_png(s, i, len(slides), title, f"{wd}/s{i}.png"), pic, a, f"{wd}/c{i}.mp4", i))
+    lst = f"{wd}/list.txt"
+    open(lst, "w").write("".join(f"file '{c}'\n" for c in clips))
+    out = f"{wd}/video.mp4"
+    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out])
+    if shrink and os.path.getsize(out) > 48 * 1024 * 1024:
+        small = f"{wd}/video_small.mp4"
+        run(["ffmpeg", "-y", "-i", out, "-vf", "scale=854:480", "-c:v", "libx264", "-crf", "30", "-preset", "veryfast",
+             "-c:a", "aac", "-b:a", "96k", small])
+        out = small
+    full = "\n\n".join(f"[{i}] {s.get('heading','')}\n{s['narration']}" for i, s in enumerate(slides, 1))
+    return out, full, wd
+
+
+THUMB_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{W}px; height:{H}px; position:relative;
+ font-family:'Noto Sans Devanagari',sans-serif; background:#0b1d51; overflow:hidden }}
+ img {{ position:absolute; right:0; top:0; width:{H}px; height:{H}px; object-fit:cover }}
+ .t {{ position:absolute; left:40px; top:90px; width:490px; font-size:62px; line-height:1.15; font-weight:800; color:#fff;
+ text-shadow:4px 4px 0 #000 }} .y {{ color:#ffd54f }} .b {{ position:absolute; left:40px; bottom:40px; background:#e53935;
+ color:#fff; font-size:34px; font-weight:800; padding:10px 24px; border-radius:10px }}"""
+
+
+def thumbnail(title, pic, out_png, tag="ONE SHOT"):
+    from weasyprint import HTML
+    words = title.split("|")[0].strip().split()
+    half = max(1, len(words) // 2)
+    t = html.escape(" ".join(words[:half])) + " <span class='y'>" + html.escape(" ".join(words[half:])) + "</span>"
+    pdf = out_png[:-4] + ".pdf"
+    HTML(string=f"<html><head><meta charset='utf-8'><style>{THUMB_CSS}</style></head><body>"
+                f"<img src='file://{pic}'><div class='t'>{t}</div><div class='b'>{html.escape(tag)}</div></body></html>").write_pdf(pdf)
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", str(H), pdf, out_png[:-4]])
+    return out_png
+
+
+def youtube_meta(ai, title, topic):
+    p = (f"For a Hindi YouTube video '{title}' on '{topic}' (channel Smart Exam Academy, Bihar exam prep) write JSON "
+         "{\"title\": SEO title max 95 chars Hindi+English, \"description\": 120-200 word Hindi description with chapters line "
+         "'PDF लिंक: ' placeholder and 5 hashtags, \"tags\": [15 tags]}")
+    try:
+        return json.loads(ai(p, as_json=True))
+    except Exception:
+        return {"title": title, "description": "", "tags": []}

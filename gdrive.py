@@ -59,3 +59,27 @@ def upload(path, name=None, mime="video/mp4", public=True):
         requests.post(f"https://www.googleapis.com/drive/v3/files/{fid}/permissions", headers=h, timeout=60,
                       json={"role": "reader", "type": "anyone"})
     return fid, f"https://drive.google.com/file/d/{fid}/view", f"https://drive.google.com/uc?id={fid}&export=download"
+
+
+def _find(h, name):
+    q = f"name='{name}' and '{_folder_id(h)}' in parents and trashed=false"
+    f = requests.get("https://www.googleapis.com/drive/v3/files", headers=h, params={"q": q, "fields": "files(id)"}, timeout=60).json()
+    return (f.get("files") or [{}])[0].get("id")
+
+
+def read_json(name):
+    h = {"Authorization": f"Bearer {_token()}"}
+    fid = _find(h, name)
+    if not fid: return None
+    return requests.get(f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media", headers=h, timeout=60).json()
+
+
+def write_json(name, data):
+    h = {"Authorization": f"Bearer {_token()}"}
+    fid, body = _find(h, name), json.dumps(data, ensure_ascii=False).encode()
+    if fid:
+        requests.patch(f"https://www.googleapis.com/upload/drive/v3/files/{fid}?uploadType=media", headers=h, data=body, timeout=60)
+    else:
+        meta = {"name": name, "parents": [_folder_id(h)]}
+        files = {"metadata": ("m", json.dumps(meta), "application/json"), "file": ("f", body, "application/json")}
+        requests.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", headers=h, files=files, timeout=60)
