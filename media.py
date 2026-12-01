@@ -9,7 +9,9 @@ import asyncio, json, os, re, subprocess, tempfile, time, html, urllib.parse, ra
 import requests
 
 VOICES = {"arjun": "hi-IN-ArjunNeural", "madhur": "hi-IN-MadhurNeural",
-          "swara": "hi-IN-SwaraNeural", "ananya": "hi-IN-AnanyaNeural"}
+          "swara": "hi-IN-SwaraNeural", "ananya": "hi-IN-AnanyaNeural",
+          "aarav": "hi-IN-AaravNeural", "kunal": "hi-IN-KunalNeural", "rehaan": "hi-IN-RehaanNeural",
+          "aarti": "hi-IN-AartiNeural", "kavya": "hi-IN-KavyaNeural"}
 W, H = 1280, 720
 IMG = 500  # right picture size
 
@@ -42,9 +44,35 @@ _BAD = set()  # इस run में जो आवाज़ें नहीं �
 FALLBACK = ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]  # मुफ़्त Edge सेवा में यही दो हिंदी आवाज़ें बचीं
 
 
+def _pct(x):
+    try: return float(str(x).replace("%", "").replace("Hz", ""))
+    except ValueError: return 0.0
+
+
+def _airvoz(part, voice, p, rate, pitch, volume):
+    """airvoz.com (मुफ़्त, बिना लॉगिन) — इसमें Arjun समेत सारी हिंदी आवाज़ें हैं। 3000 अक्षर प्रति अनुरोध।"""
+    r = requests.post("https://airvoz.com/api/tts", timeout=120,
+                      headers={"User-Agent": "Mozilla/5.0", "Origin": "https://airvoz.com",
+                               "Referer": "https://airvoz.com/text-to-speech"},
+                      json={"input": part[:3000], "voice": voice, "language": voice[:5],
+                            "speed": round(1 + _pct(rate) / 100, 2), "pitch": round(1 + _pct(pitch) / 100, 2),
+                            "volume": round(1 + _pct(volume) / 100, 2)})
+    if r.status_code != 200 or "audio" not in r.headers.get("content-type", "") or len(r.content) < 1000:
+        raise RuntimeError(f"airvoz {r.status_code}: {r.text[:120] if 'audio' not in r.headers.get('content-type','') else 'छोटी फ़ाइल'}")
+    open(p, "wb").write(r.content)
+
+
 def _say(edge_tts, part, v, p, rate, pitch, volume):
-    """माँगी आवाज़ से बोलो; बंद हो चुकी हो (जैसे Arjun) तो Madhur, फिर Swara।"""
+    """पहले airvoz (असली Arjun आवाज़), न चले तो Edge; Edge में Arjun बंद हो तो Madhur, फिर Swara।"""
     last = None
+    if "airvoz" not in _BAD:
+        for attempt in range(3):
+            try:
+                _airvoz(part, v, p, rate, pitch, volume); return v
+            except Exception as e:
+                last = e; time.sleep(3 * (attempt + 1))
+        print("airvoz failed, Edge पर जा रहा हूँ:", last)
+        if "auth" in str(last) or "429" in str(last): _BAD.add("airvoz")
     for voice in [v] + [f for f in FALLBACK if f != v]:
         if voice in _BAD: continue
         for attempt in range(2):

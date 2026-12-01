@@ -18,7 +18,7 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
         "  उदाहरण: /mcq इतिहास MJC-4 | पुनर्जागरण | 25\n"
         "  → उत्तर व व्याख्या सहित PDF\n"
-        "• /audio [arjun|madhur|swara|ananya] टेक्स्ट → उस आवाज़ में MP3 (डिफ़ॉल्ट Arjun)\n"
+        "• /audio [arjun|madhur|swara|ananya|aarav|kunal|rehaan|aarti|kavya] टेक्स्ट → MP3 (डिफ़ॉल्ट Arjun)\n"
         "• किसी ऑडियो पर reply करके: /edit speed 1.1 volume 1.5 trim 5-60 clean\n"
         "• /script टॉपिक → वीडियो स्क्रिप्ट\n"
         "• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
