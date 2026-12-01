@@ -199,8 +199,15 @@ def ticker_assets(wd):
     b = Image.new("RGBA", (262, H - BAR_Y), (0, 0, 0, 0))
     d = ImageDraw.Draw(b)
     d.polygon([(0, 0), (238, 0), (262, H - BAR_Y), (0, H - BAR_Y)], fill="#ffcf3f")
-    d.ellipse((6, 3, 48, 45), fill=WHITE, outline="#1e5bb8", width=3)
-    d.text((18, 2), "S", font=font(30, "en"), fill="#1e5bb8")
+    lp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png")
+    if os.path.exists(lp):        # चैनल का असली लोगो, गोल
+        lg = Image.open(lp).convert("RGBA").resize((42, 42), Image.LANCZOS)
+        m = Image.new("L", (42, 42), 0); ImageDraw.Draw(m).ellipse((0, 0, 41, 41), fill=255)
+        d.ellipse((5, 2, 49, 46), fill="#1e5bb8")
+        b.paste(lg, (6, 3), m)
+    else:
+        d.ellipse((6, 3, 48, 45), fill=WHITE, outline="#1e5bb8", width=3)
+        d.text((18, 2), "S", font=font(30, "en"), fill="#1e5bb8")
     d.text((58, -4), "ऐप डाउनलोड करें", font=font(25, "hi", "Bold"), fill="#8b1a1a")
     d.text((58, 22), "लिंक डिस्क्रिप्शन में", font=font(17, "hi", "SemiBold"), fill="#8b1a1a")
     bp = f"{wd}/tblock.png"; b.save(bp)
