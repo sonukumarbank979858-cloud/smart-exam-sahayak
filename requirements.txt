@@ -1,2 +1,3 @@
 requests
 weasyprint
+edge-tts

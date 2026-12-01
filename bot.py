@@ -1,5 +1,6 @@
 """Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions)."""
 import json, os, time, html, traceback, requests
+import media
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -18,6 +19,11 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ।\n\n"
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
         "  उदाहरण: /mcq इतिहास MJC-4 | पुनर्जागरण | 25\n"
         "  → उत्तर व व्याख्या सहित PDF\n"
+        "• /audio [arjun|madhur|swara|ananya] टेक्स्ट → उस आवाज़ में MP3 (डिफ़ॉल्ट Arjun)\n"
+        "• किसी ऑडियो पर reply करके: /edit speed 1.1 volume 1.5 trim 5-60 clean\n"
+        "• /script टॉपिक → वीडियो स्क्रिप्ट\n"
+        "• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
+        "  या /video के बाद नई लाइन में अपनी पूरी स्क्रिप्ट\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -43,6 +49,18 @@ def _openai_style(url, key, model, prompt, as_json):
     out = r["choices"][0]["message"]["content"].strip()
     if as_json and out.startswith("```"):
         out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
+    return out
+
+def send_file(chat, path, method, field, caption=""):
+    with open(path, "rb") as f:
+        r = tg(method, data={"chat_id": chat, "caption": caption[:1000]}, files={field: (os.path.basename(path), f)})
+    if not r.get("ok"):
+        with open(path, "rb") as f:
+            tg("sendDocument", data={"chat_id": chat, "caption": caption[:1000]}, files={"document": (os.path.basename(path), f)})
+
+def download(file_id, out):
+    fp = tg("getFile", data={"file_id": file_id})["result"]["file_path"]
+    open(out, "wb").write(requests.get(f"https://api.telegram.org/file/bot{TOKEN}/{fp}", timeout=120).content)
     return out
 
 def gemini(prompt, as_json=False):
@@ -98,6 +116,46 @@ def handle(msg):
         return send(chat, "माफ़ कीजिए, यह bot निजी है।")
     if text in ("/start", "/help", ""):
         return send(chat, HELP)
+    if text.startswith("/audio"):
+        body = text[6:].strip() or (msg.get("reply_to_message") or {}).get("text", "")
+        voice = "arjun"
+        first = body.split(maxsplit=1)
+        if first and first[0].lower() in media.VOICES:
+            voice, body = first[0].lower(), (first[1] if len(first) > 1 else "")
+        if not body:
+            return send(chat, "ऐसे लिखिए: /audio arjun आपका टेक्स्ट")
+        tg("sendChatAction", data={"chat_id": chat, "action": "record_voice"})
+        out = media.tts(body, f"/tmp/audio_{int(time.time())}.mp3", voice)
+        return send_file(chat, out, "sendAudio", "audio", f"🎙 आवाज़: {voice}")
+    if text.startswith("/edit"):
+        rep = msg.get("reply_to_message") or {}
+        fobj = rep.get("audio") or rep.get("voice") or rep.get("document")
+        if not fobj:
+            return send(chat, "किसी ऑडियो पर reply करके /edit लिखिए। जैसे: /edit speed 1.1 volume 1.4 trim 3-90 clean")
+        src = download(fobj["file_id"], "/tmp/src_audio")
+        out = media.edit_audio(src, f"/tmp/edited_{int(time.time())}.mp3", **media.parse_edit_args(text))
+        return send_file(chat, out, "sendAudio", "audio", "✂️ एडिट किया हुआ ऑडियो")
+    if text.startswith("/script"):
+        topic = text[7:].strip()
+        if not topic: return send(chat, "ऐसे लिखिए: /script ध्वनि अध्याय one shot")
+        send(chat, "✍️ स्क्रिप्ट लिख रहा हूँ…")
+        sc = media.make_script(gemini, topic)
+        return send(chat, sc.get("title", "") + "\n\n" + "\n\n".join(
+            f"[{i}] {s['heading']}\n{s['narration']}" for i, s in enumerate(sc["slides"], 1)))
+    if text.startswith("/video"):
+        body = text[6:].strip()
+        if not body: return send(chat, "ऐसे लिखिए: /video ध्वनि अध्याय | 8")
+        if "\n" in body and len(body) > 200:
+            send(chat, "✍️ आपकी स्क्रिप्ट को स्लाइड में बाँट रहा हूँ…")
+            sc = media.script_from_text(gemini, body)
+        else:
+            parts = [p.strip() for p in body.split("|")]
+            n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 8
+            send(chat, f"✍️ '{parts[0]}' पर {min(n,20)} स्लाइड की स्क्रिप्ट बना रहा हूँ…")
+            sc = media.make_script(gemini, parts[0], min(n, 20))
+        path, full = media.make_video(sc, progress=lambda t: send(chat, t))
+        send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000])
+        return send(chat, "📜 स्क्रिप्ट:\n\n" + full)
     if text.startswith("/mcq"):
         parts = [p.strip() for p in text[4:].split("|")]
         if len(parts) < 2:
