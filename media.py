@@ -235,6 +235,8 @@ def _wiki_image(prompt, out):
 
 
 def get_image(prompt, out):
+    if re.search(r"[\u0900-\u097F]", prompt):     # हिंदी prompt से तस्वीर में बिगड़े अक्षर आते हैं
+        prompt = re.sub(r"[\u0900-\u097F]+", " ", prompt).strip(" ,") or "education study books"
     key = prompt.strip().lower()
     if key in _img_cache and os.path.exists(_img_cache[key]):
         shutil.copy(_img_cache[key], out); return out
@@ -364,10 +366,11 @@ def make_story(ai, topic, n=12):
 ONESHOT_PARTS = {
     "terms": """For the chapter "{topic}" ({level}) write PART 1 "संपूर्ण हिंदी अर्थ": the {n} most important terms.
 Teaching pattern for each: English term → "यानी" Hindi meaning → simple definition → 1-2 examples → one "याद रखें" line.
-Return JSON {{"slides": [{{"heading": "Term (हिंदी अर्थ)", "points": [definition short, example, "याद रखें: …"],
+Return JSON {{"slides": [{{"en": "English term", "hi": "हिंदी अर्थ (1-3 words)", "heading": "Term (हिंदी अर्थ)", "points": [definition short, example, "याद रखें: …"],
 "narration": 70-110 spoken Hindi words following the pattern, "image_prompt": English educational diagram/illustration, no text}}]}}""",
     "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs (PYQ-style, syllabus based, mix easy/medium/hard).
-Return JSON {{"slides": [{{"heading": "प्रश्न: <question in Hindi>", "points": ["(A) …", "(B) …", "(C) …", "(D) …"],
+Return JSON {{"slides": [{{"question": "<question in Hindi>", "options": ["…", "…", "…", "…"], "answer_letter": "A|B|C|D",
+"explain": [2 short Hindi facts explaining the answer], "heading": "प्रश्न: <question>", "points": ["(A) …", "(B) …", "(C) …", "(D) …"],
 "answer": "(X) …", "narration": "read the question and all 4 options, then 'सोचिए… आपका उत्तर क्या है?' then 'सही उत्तर है … क्योंकि …' (60-100 Hindi words)",
 "image_prompt": English illustration for the question, no text}}]}}""",
     "short": """For the chapter "{topic}" ({level}) write PART 3 "लघु उत्तरीय प्रश्न": {n} short-answer questions.
@@ -382,37 +385,76 @@ PART_TITLES = {"terms": "भाग 1 · संपूर्ण हिंदी �
                "short": "भाग 3 · लघु उत्तरीय प्रश्न", "long": "भाग 4 · दीर्घ उत्तरीय प्रश्न"}
 
 
+PARTS_CH = {"terms": "भाग 1 : संपूर्ण हिंदी अर्थ", "mcq": "भाग 2 : वस्तुनिष्ठ प्रश्न",
+            "short": "भाग 3 : लघु उत्तरीय प्रश्न", "long": "भाग 4 : दीर्घ उत्तरीय प्रश्न"}
+
+
+def _shape(k, s, qno):
+    """AI के उत्तर को चैनल-स्लाइड के खानों में बदलो (पुराने ढाँचे से भी काम चले)।"""
+    s = dict(s); s["part"] = PARTS_CH[k]
+    if k == "terms":
+        s["kind"] = "term"
+        if not s.get("en"):
+            m = re.match(r"\s*(.+?)\s*\((.+)\)\s*$", s.get("heading", ""))
+            if m: s["en"], s["hi"] = m.group(1), m.group(2)
+            else: s["hi"] = s.get("heading", "")
+    elif k == "mcq":
+        s["kind"] = "mcq_q"; s["qno"] = qno
+        s["question"] = s.get("question") or re.sub(r"^\s*प्रश्न\s*[:：]\s*", "", s.get("heading", ""))
+        s["options"] = s.get("options") or s.get("points", [])[:4]
+        L = (s.get("answer_letter") or "").strip().upper()[:1]
+        if L not in "ABCD" or not L:
+            m = re.search(r"\(?([A-Da-d])\)", s.get("answer", "")); L = m.group(1).upper() if m else ""
+        s["answer_letter"] = L
+        if not s.get("explain"):
+            why = s.get("narration", "").split("क्योंकि", 1)
+            s["explain"] = [("क्योंकि" + why[1]).strip()[:160]] if len(why) > 1 else []
+    else:
+        s["kind"] = "qa"; s["question"] = s.get("question") or s.get("heading", "")
+    return s
+
+
 def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, progress=None):
     sizes = sizes or {"terms": 8, "mcq": 15, "short": 4, "long": 2}
-    slides = [{"heading": topic, "points": [PART_TITLES[k] for k in sizes if sizes[k]],
-               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {topic} का पूरा वन शॉट रिवीजन करेंगे — "
+    meta = {}
+    try:
+        meta = json.loads(ai(f'For the exam chapter "{topic}" return JSON {{"series": "<subject in Hindi> सीरीज़ (e.g. जीव विज्ञान सीरीज़)", '
+                             '"chapter_no": number or null, "title": "<clean Hindi chapter name without number>", "en": "<English chapter name>"}', as_json=True))
+    except Exception: pass
+    m_ = re.search(r"(अध्याय|chapter|ch\.?)\s*(\d+)", topic, re.I)
+    chno = (m_.group(2) if m_ else None) or meta.get("chapter_no")
+    clean = meta.get("title") or re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
+    label = f"अध्याय {chno} : {clean}" if chno else clean
+    slides = [{"kind": "intro", "series": meta.get("series") or "सामान्य अध्ययन सीरीज़", "chapter_no": chno, "title": clean,
+               "heading": clean, "points": [],
+               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {clean} का पूरा वन शॉट रिवीजन करेंगे — "
                             "पहले सभी ज़रूरी शब्दों का हिंदी अर्थ, फिर महत्वपूर्ण MCQ, और अंत में लघु और दीर्घ उत्तरीय प्रश्न। "
                             "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। तो चलिए शुरू करते हैं।",
-               "image_prompt": f"{topic}, educational cover illustration"}]
+               "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}]
     for k, n in sizes.items():
         if not n: continue
         if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
         d = json.loads(ai(ONESHOT_PARTS[k].format(topic=topic, level=level, n=n), as_json=True))
         part = d.get("slides", d) if isinstance(d, dict) else d
-        slides.append({"heading": PART_TITLES[k], "points": [], "kind": "section",
-                       "narration": f"तो चलिए अब शुरू करते हैं {PART_TITLES[k].replace('·', '—')}।",
-                       "image_prompt": f"{topic} {k}"})
-        for s in part:
+        slides.append({"heading": PARTS_CH[k], "points": [], "kind": "section",
+                       "narration": f"तो चलिए अब शुरू करते हैं {PARTS_CH[k].replace(':', '—')}।",
+                       "image_prompt": f"{meta.get('en') or 'education'}, " + {"terms": "open book with glowing icons", "mcq": "quiz question mark and checklist",
+                                                                                  "short": "student writing answers in notebook", "long": "detailed study notes and books"}[k]})
+        for qi, s in enumerate(part, 1):
+            s = _shape(k, s, qi)
             nar = s.get("narration", "")
-            if k == "mcq" and s.get("answer") and "सही उत्तर" in nar:
+            if k == "mcq" and "सही उत्तर" in nar:
                 q, a = nar.split("सही उत्तर", 1)
                 slides.append({**s, "narration": q + " … तीन, दो, एक…"})
-                slides.append({**s, "points": list(s.get("points", [])) + [f"✅ उत्तर: {s['answer']}"],
-                               "narration": "सही उत्तर" + a, "reuse_pic": True})
+                slides.append({**s, "kind": "mcq_a", "narration": "सही उत्तर" + a, "reuse_pic": True})
                 continue
-            if k == "mcq" and s.get("answer"):
-                s["points"] = list(s.get("points", [])) + [f"✅ उत्तर: {s['answer']}"]
+            if k == "mcq": s["kind"] = "mcq_a"
             slides.append(s)
-    slides.append({"heading": "रिवीजन पूरा!", "points": ["PDF लिंक डिस्क्रिप्शन में", "कमेंट में अपना स्कोर बताइए", "लाइक · शेयर · सब्सक्राइब"],
-                   "narration": f"तो दोस्तों, आज हमने {topic} का पूरा रिवीजन कर लिया। MCQ में आपके कितने सही हुए, कमेंट में ज़रूर बताइए। "
+    slides.append({"kind": "bullets", "part": "", "heading": "रिवीजन पूरा!", "points": ["PDF लिंक डिस्क्रिप्शन में", "कमेंट में अपना स्कोर बताइए", "लाइक · शेयर · सब्सक्राइब"],
+                   "narration": f"तो दोस्तों, आज हमने {clean} का पूरा रिवीजन कर लिया। MCQ में आपके कितने सही हुए, कमेंट में ज़रूर बताइए। "
                                 "वीडियो अच्छा लगा हो तो लाइक, शेयर और चैनल को सब्सक्राइब कीजिए। धन्यवाद।",
-                   "image_prompt": "happy students studying, success"})
-    return {"title": f"{topic} | One Shot Revision | MCQ & Important Questions", "slides": slides}
+                   "image_prompt": "happy Indian students celebrating success with books"})
+    return {"title": f"{clean} | One Shot Revision | MCQ & Important Questions", "chapter_label": label, "slides": slides}
 
 
 SECTION_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{W}px; height:{H}px;
@@ -471,10 +513,26 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
     """style: 'slides' (text left + animated picture right) or 'story' (full-screen picture + caption)."""
     wd = tempfile.mkdtemp(prefix="vid_")
     slides, title = script["slides"], script.get("title", "")
-    clips = []
+    clips, t0 = [], 0.0
+    script.setdefault("part", "फटाफट रिवीज़न")
     for i, s in enumerate(slides, 1):
         if progress and (i == 1 or i % 5 == 0): progress(f"🎬 सीन {i}/{len(slides)} बन रहा है…")
         a = tts(s["narration"], f"{wd}/a{i}.mp3", voice, rate)
+        if style != "story":
+            import academy
+            dur = duration(a) + 0.6
+            if s.get("reuse_pic") and os.path.exists(f"{wd}/r{i-1}.png"):
+                rp = f"{wd}/r{i-1}.png"
+            else:
+                src = get_image(s.get("image_prompt", s.get("heading", "")) + ", single subject isolated on plain dark navy blue background, centered",
+                                f"{wd}/p{i}.jpg")
+                rp = academy.ring_pic(src, f"{wd}/r{i}.png")
+            if rp != f"{wd}/r{i}.png": shutil.copy(rp, f"{wd}/r{i}.png")
+            if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
+            bg = academy.render(s, script.get("chapter_label", title.split("|")[0].strip()), f"{wd}/s{i}.png")
+            clips.append(academy.clip(bg, f"{wd}/r{i}.png", a, f"{wd}/c{i}.mp4", t0, wd, dur))
+            t0 += dur
+            continue
         if s.get("kind") == "section":
             clips.append(section_clip(section_png(s["heading"], f"{wd}/s{i}.png"), a, f"{wd}/c{i}.mp4")); continue
         pic = f"{wd}/p{i-1}.jpg" if s.get("reuse_pic") and os.path.exists(f"{wd}/p{i-1}.jpg") else \
