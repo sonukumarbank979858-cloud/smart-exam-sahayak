@@ -292,7 +292,10 @@ TOOLS_DOC = """उपलब्ध tools (args JSON में):
 - browser_view {} : खुले पेज के fields/buttons उनके नंबर [id] के साथ देखना
 - browser_fill {"id": 3, "value": "..."} : किसी field में लिखना
 - browser_select {"id": 4, "option": "..."} : dropdown में विकल्प चुनना
-- browser_click {"id": 7} : बटन/लिंक/checkbox दबाना
+- browser_check {"id": 6, "on": true} : checkbox/radio टिक करना या हटाना
+- browser_click {"id": 7} : बटन/लिंक दबाना (final/submit पर पहले confirm ज़रूरी; भुगतान बटन bot नहीं दबाता)
+- browser_missing {} : पेज के खाली ज़रूरी (*) fields की सूची — इन्हें एक साथ ask_user से पूछो
+- browser_captcha {} : captcha की फोटो यूज़र को भेजकर उससे कोड पूछना (जवाब मिलेगा, फिर browser_fill करो)
 - browser_upload {"id": 5, "file": "user_file_name"} : यूज़र की भेजी फ़ाइल अपलोड करना
 - browser_screenshot {"caption": "..."} : पेज की फोटो यूज़र को भेजना
 - ask_user {"question": "..."} : यूज़र से कोई जानकारी पूछना (नाम, पता, OTP, captcha आदि) और उसका जवाब पाना
@@ -317,11 +320,12 @@ SYSTEM = """तुम "Smart Exam Sahayak" हो — Sonu Kumar (Smart Exam Aca
 - कोई तथ्य पक्का न हो तो साफ़ बताओ।
 
 काम कैसे करो (फ़ॉर्म भरना आदि):
-- पहले साइट खोलो, browser_view से fields देखो, फिर एक-एक भरो।
-- यूज़र की निजी जानकारी (नाम, जन्मतिथि, पता, मोबाइल, आधार आदि) कभी अपने से मत बनाओ — याद में हो तो उपयोग करो, वरना ask_user से पूछो। एक बार में ज़रूरी सब चीज़ें एक साथ पूछो।
-- captcha या OTP आए तो browser_screenshot भेजो और ask_user से पूछो।
-- Final submit, payment या कोई भी पक्का क़दम उठाने से पहले confirm से हाँ लो। पैसे वाला भुगतान खुद मत करो।
-- हर क़दम के बाद नतीजा देखकर अगला क़दम तय करो।
+- पहले साइट खोलो, browser_view से fields देखो, browser_missing से खाली ज़रूरी fields निकालो, फिर एक-एक भरो।
+- यूज़र की निजी जानकारी (नाम, जन्मतिथि, पता, मोबाइल, आधार आदि) कभी अपने से मत बनाओ — याद में हो तो उपयोग करो, वरना ask_user से पूछो। इस पेज की सब ज़रूरी चीज़ें एक ही सवाल में (गिनती वाली सूची) पूछो। जो यूज़र ने नहीं बताया, वह field मत भरो — system उसे रोक देगा।
+- captcha आए तो browser_captcha; OTP आए तो ask_user से OTP पूछो। captcha/OTP कभी अंदाज़े से मत भरो।
+- पासवर्ड, बैंक खाता, IFSC, कार्ड, CVV, UPI/PIN वाले fields bot नहीं भरता: यूज़र को बताओ कि वह हिस्सा वह खुद साइट पर भरे।
+- Final submit/lock/declaration से पहले confirm से हाँ लो (भरी हुई जानकारी का सार दो)। भुगतान (Pay/Payment gateway) तक पहुँचो तो वहीं रुक जाओ और यूज़र को बताओ — भुगतान bot कभी नहीं करता।
+- हर क़दम के बाद नतीजा देखकर अगला क़दम तय करो। अंत में आवेदन संख्या/registration no. हो तो final जवाब में ज़रूर लिखो।
 
 {tools}
 
@@ -392,10 +396,27 @@ def run_code(lang, code, timeout=40):
         return f"{timeout} सेकंड में पूरा नहीं हुआ (timeout)"
 
 
+STOP_RE = re.compile(r"^\s*(रोको|रुको|stop|cancel|बंद करो)|^\(यूज़र ने \d+ मिनट", re.I)
 SUBMIT_WORDS = re.compile(r"submit|pay|payment|final|confirm|proceed to pay|सबमिट|भुगतान|जमा|पुष्टि", re.I)
 
 
-def run(io, user_text, chat_id, images=None, files=None):
+def _norm(t):
+    return re.sub(r"[\s\W_]+", "", str(t).lower())
+
+
+def from_user(value, said):
+    """क्या यह value यूज़र ने ख़ुद बताई है? (तारीख़ के / - . फ़र्क़ और बड़े-छोटे अक्षर माफ़)"""
+    v = str(value).strip()
+    if len(_norm(v)) <= 2: return True               # M/F, हाँ, 1 जैसे छोटे जवाब
+    ns = _norm(said)
+    if _norm(v) in ns: return True
+    dig = re.sub(r"\D", "", v)
+    if len(dig) >= 4 and dig in re.sub(r"\D", "", said): return True
+    words = [w for w in re.findall(r"\w+", v.lower()) if len(w) > 2]
+    return bool(words) and all(w in said.lower() for w in words)
+
+
+def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
     """Think -> use a tool -> look at result -> ... -> final answer. io gives send/photo/doc/ask."""
     import browser, media
     mem = load_mem()
@@ -416,14 +437,18 @@ def run(io, user_text, chat_id, images=None, files=None):
     approved = searched = tested = False
     fixes = 0
     final = None
-    for step in range(25):
+    said = user_text + "\n" + facts           # यूज़र ने जो-जो बताया (फ़ॉर्म भरने की जाँच के लिए)
+    codes = ""                                  # captcha/OTP के लिए यूज़र के जवाब
+    step = 0
+    while step < max_steps:
+        step += 1
         out, used = chat(msgs, prefer=mem.get("model", "auto"))
         try:
             act = first_obj(out)
         except Exception:
             final = out; break   # model answered in plain text: treat as final
         if "final" in act:
-            if not searched and FRESH.search(user_text) and step < 2:
+            if not searched and FRESH.search(user_text) and step <= 2:
                 msgs.append({"role": "assistant", "content": json.dumps(act, ensure_ascii=False)})
                 msgs.append({"role": "user", "content": "यह ताज़ा जानकारी का सवाल है। पहले web_search करो, फिर जवाब दो। अगला JSON।"})
                 searched = True; continue
@@ -447,15 +472,58 @@ def run(io, user_text, chat_id, images=None, files=None):
             elif tool == "read_url": res = read_url(a["url"])
             elif tool == "browser_open":
                 io.send(f"🌐 {a['url']} खोल रहा हूँ…"); res = browser.open_url(a["url"])[:6000]
+                max_steps = max(max_steps, 60)        # फ़ॉर्म में कई क़दम लगते हैं
+                try: io.photo(browser.screenshot(), "🌐 साइट खुल गई")
+                except Exception: pass
             elif tool == "browser_view": res = browser.view()[:6000]
-            elif tool == "browser_fill": res = browser.fill(a["id"], a.get("value", ""))
-            elif tool == "browser_select": res = browser.select(a["id"], a.get("option", ""))
+            elif tool == "browser_missing":
+                miss = browser.missing()
+                res = ("खाली ज़रूरी fields:\n" + "\n".join(
+                    f"[{m['id']}] {m['label']} ({m['kind']})" + (" विकल्प: " + "|".join(m["options"]) if m["options"] else "")
+                    for m in miss) + "\nइनमें से 'field' वाले यूज़र से एक साथ ask_user में पूछो; secret वाले यूज़र खुद भरे।") if miss else "कोई ज़रूरी field खाली नहीं।"
+            elif tool == "browser_fill":
+                k = browser.kind_of(browser.info(a["id"])); val = str(a.get("value", ""))
+                if k == "secret":
+                    res = "⛔ यह पासवर्ड/बैंक/कार्ड वाला field है — bot इसे नहीं भरता। यूज़र को बताओ कि यह वह खुद भरे; बाकी काम जारी रखो।"
+                elif k in ("captcha", "otp") and (not val or _norm(val) not in _norm(codes)):
+                    res = f"⛔ {k.upper()} अंदाज़े से नहीं भरते। " + ("browser_captcha करो।" if k == "captcha" else "ask_user से OTP पूछो।")
+                elif k == "field" and not from_user(val, said):
+                    res = f"⛔ '{val[:40]}' यूज़र ने नहीं बताया। पहले ask_user से पूछो, फिर भरो।"
+                else:
+                    res = browser.fill(a["id"], val)
+            elif tool == "browser_select":
+                opt = str(a.get("option", ""))
+                res = browser.select(a["id"], opt) if from_user(opt, said) or len(opt) < 15 else f"⛔ '{opt}' यूज़र से पूछकर चुनो (ask_user में विकल्प दिखाओ)।"
+                if not res.startswith("⛔"):
+                    res += "\n(पेज बदला हो सकता है — ज़रूरत हो तो browser_view)"
+            elif tool == "browser_check": res = browser.check(a["id"], bool(a.get("on", True)))
+            elif tool == "browser_captcha":
+                cid = browser.captcha_image()
+                try: io.photo(browser.shot_element(cid) if cid else browser.screenshot(), "🔐 captcha")
+                except Exception: io.photo(browser.screenshot(), "🔐 captcha")
+                ans, _ = io.ask("ऊपर फोटो में जो captcha कोड दिख रहा है, वह हूबहू लिखिए (नया चाहिए तो 'नया' लिखिए)।", wait=600)
+                codes += "\n" + ans; said += "\n" + ans
+                if STOP_RE.search(ans):
+                    final = "ठीक है, काम यहीं रोक दिया।"; break
+                res = f"यूज़र ने captcha बताया: {ans.strip()} — अब captcha field में browser_fill करो" if ans.strip() != "नया" else "यूज़र नया captcha चाहता है: refresh/reload वाला बटन दबाओ"
             elif tool == "browser_click":
+                el = browser.info(a["id"]); k = browser.kind_of(el)
                 label = browser.click_text(a["id"])
-                if SUBMIT_WORDS.search(label) and not approved:
+                if k == "payment":
+                    res = "⛔ यह भुगतान बटन है। bot भुगतान नहीं करता — रुक जाओ और final में यूज़र को बताओ कि भुगतान वह खुद करे (screenshot भेज दो)।"
+                elif (k == "submit" or SUBMIT_WORDS.search(label)) and not approved:
                     res = "रुको: यह final/submit बटन है। पहले confirm tool से यूज़र की हाँ लो।"
                 else:
-                    res = browser.click(a["id"]); approved = False
+                    before = browser.page().url
+                    browser.ALLOW_CONFIRM = approved
+                    try: res = browser.click(a["id"])
+                    finally: browser.ALLOW_CONFIRM = False
+                    approved = False
+                    if browser.changed_page(before) or k == "submit":
+                        try: io.photo(browser.screenshot(), "📸 " + (label[:60] or "अगला पेज"))
+                        except Exception: pass
+                    al = browser.alerts()
+                    if al: res += "\n\n⚠ अब रुककर यूज़र से पूछो: " + ", ".join(al)
             elif tool == "browser_upload":
                 fp = files.get(a.get("file")) or (list(files.values())[0] if files else None)
                 res = browser.upload(a["id"], fp) if fp else "यूज़र ने कोई फ़ाइल नहीं भेजी; ask_user से माँगो"
@@ -463,12 +531,17 @@ def run(io, user_text, chat_id, images=None, files=None):
                 io.photo(browser.screenshot(), a.get("caption", "")); res = "फोटो भेज दी"
             elif tool == "ask_user":
                 ans, newfiles = io.ask(a["question"])
-                files.update(newfiles)
+                files.update(newfiles); said += "\n" + ans
+                if STOP_RE.search(ans):
+                    final = "ठीक है, काम यहीं रोक दिया। जो भरा गया था वह सबमिट नहीं हुआ है।"; break
+                if re.search(r"otp|ओटीपी|captcha|कैप्चा|कोड", a["question"], re.I): codes += "\n" + ans
                 res = f"यूज़र का जवाब: {ans}" + (f" (फ़ाइल: {', '.join(newfiles)})" if newfiles else "")
             elif tool == "confirm":
-                try: io.photo(browser.screenshot(), "भरा हुआ फ़ॉर्म")
+                try: io.photo(browser.screenshot(full=True), "📝 भरा हुआ फ़ॉर्म — ध्यान से जाँचिए")
                 except Exception: pass
                 ans, _ = io.ask("✅ " + a.get("summary", "") + "\n\nक्या मैं आगे बढ़ूँ? (हाँ / ना)")
+                if STOP_RE.search(ans):
+                    final = "ठीक है, final submit नहीं किया। काम रोक दिया।"; break
                 approved = bool(re.search(r"^\s*(हाँ|हां|han|haan|ha|yes|y|ok|ठीक)", ans, re.I))
                 res = "यूज़र ने हाँ कहा, अब final बटन दबा सकते हो" if approved else f"यूज़र ने मना किया: {ans}"
             elif tool == "mcq_pdf":

@@ -17,6 +17,9 @@ TG = f"https://api.telegram.org/bot{TOKEN}"
 HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई AI मॉडल से चलने वाला agent।\n\n"
         "• कुछ भी पूछिए — विस्तार से हिंदी में जवाब, ज़रूरत हो तो इंटरनेट पर खोजकर।\n"
         "• काम बताइए — जैसे 'इस साइट पर फ़ॉर्म भर दो'। captcha/OTP/final submit पर मैं आपसे पूछूँगा।\n"
+        "• /form साइट-लिंक | कौन-सा फ़ॉर्म — कदम-दर-कदम फ़ॉर्म भरना (scholarship/admission/job)\n"
+        "  उदाहरण: /form https://pmsonline.bih.nic.in | post-matric scholarship नया आवेदन\n"
+        "  हर जानकारी आपसे पूछूँगा, screenshot भेजूँगा; captcha/OTP/final submit पर रुकूँगा, भुगतान और पासवर्ड/बैंक वाला हिस्सा आप खुद भरेंगे।\n"
         "• फोटो/PDF भेजिए — पढ़कर समझाऊँगा। कोड लिखवाइए — चलाकर जाँचूँगा।\n"
         "• /models, /model kimi (auto = अपने-आप) · याद रखो … · /yaad · /reset\n"
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
@@ -215,9 +218,33 @@ def video_wizard(chat):
     return produce(chat, k, title)
 
 
+FORM_TASK = ("[फ़ॉर्म भरने का काम — skills/form-filling.md के नियम मानो]\n"
+             "साइट: {url}\nकाम: {what}\n"
+             "क़दम: 1) browser_open 2) browser_view + browser_missing 3) इस पेज की ज़रूरी जानकारी एक साथ ask_user से पूछो "
+             "4) भरो 5) captcha पर browser_captcha, OTP पर ask_user 6) final submit से पहले confirm 7) भुगतान/पासवर्ड/बैंक पर रुककर यूज़र को सौंपो।")
+
+
+def form_task(chat, arg, msg=None):
+    """/form लिंक | काम — agent को फ़ॉर्म-मोड में चलाओ (60 क़दम तक)।"""
+    io = IO(chat)
+    parts = [p.strip() for p in arg.split("|", 1)]
+    url = parts[0] if parts and parts[0] else ""
+    what = parts[1] if len(parts) > 1 else ""
+    if not url:
+        url, _ = io.ask("🌐 किस साइट पर फ़ॉर्म भरना है? लिंक भेजिए (जैसे https://scholarships.gov.in)")
+        url = url.strip()
+        if not url or url.startswith("(यूज़र ने"): return send(chat, "ठीक है, फ़ॉर्म रोक दिया।")
+    if not what:
+        what, _ = io.ask("📝 कौन-सा फ़ॉर्म? (जैसे: post-matric scholarship नया आवेदन / B.A. admission / job आवेदन)", wait=600)
+    url = url.split()[0]
+    send(chat, "✅ शुरू कर रहा हूँ। हर ज़रूरी जानकारी आपसे पूछूँगा; captcha/OTP/final submit पर रुकूँगा। बीच में रोकना हो तो 'रोको' लिखिए।")
+    tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
+    return send_html(chat, agent.run(io, FORM_TASK.format(url=url, what=what.strip() or "जो फ़ॉर्म पेज पर है"), chat, max_steps=60))
+
+
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
-    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help)\b", text, re.I):
+    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help|form)\b", text, re.I):
         text = "/" + text  # स्लैश भूल गए तो भी कमांड चले
     if text.startswith("/id"):
         return send(chat, f"आपका ID: {uid}")
@@ -255,6 +282,8 @@ def handle(msg):
         src = download(fobj["file_id"], "/tmp/" + (fobj.get("file_name") or f"file_{int(time.time())}"))
         fid, view, dl = gdrive.upload(src, mime=fobj.get("mime_type", "application/octet-stream"))
         return send(chat, f"📁 {view}\n⬇️ {dl}")
+    if text.startswith("/form"):
+        return form_task(chat, text[5:].strip(), msg)
     if text.startswith("/story"):
         parts = [p.strip() for p in text[6:].split("|")]
         if not parts[0]: return send(chat, "ऐसे लिखिए: /story कलिंग युद्ध और अशोक | 12")
