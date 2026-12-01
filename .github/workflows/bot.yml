@@ -7,7 +7,8 @@ on:
     - cron: "0 */6 * * *"
 concurrency:
   group: sahayak-bot
-  cancel-in-progress: true
+  # नया code (push) तुरंत लागू हो; पर cron/manual run चलते वीडियो को बीच में न काटे
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -37,6 +38,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           RUN_SECONDS: "20100"
+          VIDEO_RES: "1080"
+          VIDEO_TARGET_MIN: "90"
       - name: Save memory
         if: always()
         uses: actions/cache/save@v4
