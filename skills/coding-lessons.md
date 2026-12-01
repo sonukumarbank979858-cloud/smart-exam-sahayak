@@ -20,3 +20,21 @@ def get_json(url, tries=3, **kw):
             time.sleep(2 ** i)
 ```
 - आम गलती: except: pass — इससे असली error छिप जाता है; कम से कम print(e) करो।
+
+## दिन 2 (02-12-2026): JavaScript/HTML — फ़ॉर्म इनपुट की जाँच और सुरक्षित दिखाना
+- Submit से पहले हर field जाँचो: खाली, लंबाई, पैटर्न (regex), संख्या की सीमा। सारी गलतियाँ एक साथ दिखाओ, एक-एक करके नहीं।
+- जाँच का logic अलग function में रखो (DOM से अलग), ताकि node में भी test हो सके।
+- यूज़र का लिखा टेक्स्ट पेज पर दिखाना हो तो el.textContent = text लिखो, innerHTML नहीं (XSS से बचाव)।
+```javascript
+function checkForm(d) {
+  const errors = [];
+  if (!d.name || d.name.trim().length < 2) errors.push("नाम कम से कम 2 अक्षर");
+  if (!/^[6-9]\d{9}$/.test(d.mobile || "")) errors.push("मोबाइल 10 अंक, 6-9 से शुरू");
+  const age = Number(d.age);
+  if (!Number.isInteger(age) || age < 14 || age > 40) errors.push("उम्र 14-40");
+  return errors;
+}
+// form.onsubmit = e => { e.preventDefault(); const err = checkForm(Object.fromEntries(new FormData(form)));
+//   msg.textContent = err.length ? err.join(", ") : "सब सही ✅"; };
+```
+- आम गलती: input का value हमेशा string होता है — "21" > "3" false देता है; पहले Number() करो। और e.preventDefault() भूलने पर पेज reload हो जाता है।
