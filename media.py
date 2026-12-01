@@ -38,6 +38,25 @@ def _chunks(text, size=2500):
     return parts
 
 
+_BAD = set()  # इस run में जो आवाज़ें नहीं चलीं
+FALLBACK = ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]  # मुफ़्त Edge सेवा में यही दो हिंदी आवाज़ें बचीं
+
+
+def _say(edge_tts, part, v, p, rate, pitch, volume):
+    """माँगी आवाज़ से बोलो; बंद हो चुकी हो (जैसे Arjun) तो Madhur, फिर Swara।"""
+    last = None
+    for voice in [v] + [f for f in FALLBACK if f != v]:
+        if voice in _BAD: continue
+        for attempt in range(2):
+            try:
+                asyncio.run(edge_tts.Communicate(part, voice, rate=rate, pitch=pitch, volume=volume).save(p))
+                if os.path.getsize(p) > 0: return voice
+            except Exception as e:
+                last = e; time.sleep(2)
+        _BAD.add(voice); print("TTS voice failed, switching:", voice, last)
+    raise RuntimeError(f"आवाज़ नहीं बनी: {last}")
+
+
 def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
     """Text -> MP3 in the chosen Hindi voice. Long text is split and joined."""
     import edge_tts
@@ -45,13 +64,7 @@ def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
     pieces = []
     for i, part in enumerate(_chunks(text)):
         p = f"{out}.{i}.mp3"
-        for attempt in range(3):
-            try:
-                asyncio.run(edge_tts.Communicate(part, v, rate=rate, pitch=pitch, volume=volume).save(p))
-                break
-            except Exception:
-                if attempt == 2: raise
-                time.sleep(3)
+        _say(edge_tts, part, v, p, rate, pitch, volume)
         pieces.append(p)
     if len(pieces) == 1:
         os.replace(pieces[0], out)
