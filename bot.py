@@ -36,6 +36,19 @@ def send(chat, text):
     for i in range(0, len(text), 4000):
         tg("sendMessage", data={"chat_id": chat, "text": text[i:i+4000]})
 
+def send_html(chat, text):
+    """Agent answers: Telegram HTML (code blocks). Falls back to plain text if Telegram rejects it."""
+    parts, cur = [], ""
+    for block in re.split(r"(<pre>.*?</pre>)", text, flags=re.S):
+        if len(cur) + len(block) > 3900 and cur:
+            parts.append(cur); cur = ""
+        cur += block
+    if cur: parts.append(cur)
+    for p in parts:
+        r = tg("sendMessage", data={"chat_id": chat, "text": p, "parse_mode": "HTML"})
+        if not r.get("ok"):
+            send(chat, html.unescape(re.sub(r"<[^>]+>", "", p)))
+
 def send_file(chat, path, method, field, caption="", always_drive=False):
     """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent."""
     big = os.path.getsize(path) > 48 * 1024 * 1024
@@ -147,6 +160,8 @@ def daily_tick():
 
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
+    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help)\b", text, re.I):
+        text = "/" + text  # स्लैश भूल गए तो भी कमांड चले
     if text.startswith("/id"):
         return send(chat, f"आपका ID: {uid}")
     if OWNER and uid != OWNER:
