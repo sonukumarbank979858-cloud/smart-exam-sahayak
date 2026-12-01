@@ -3,7 +3,11 @@ import json, os, time, html, traceback, requests
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
-GEMINI = os.environ["GEMINI_API_KEY"]
+GEMINI = os.environ.get("GEMINI_API_KEY", "")
+OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "")
+GROQ = os.environ.get("GROQ_API_KEY", "")
+OR_MODELS = os.environ.get("OPENROUTER_MODELS", "deepseek/deepseek-chat-v3-0324:free,meta-llama/llama-3.3-70b-instruct:free,qwen/qwen-2.5-72b-instruct:free").split(",")
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
 OWNER = int(os.environ.get("OWNER_ID") or "7413273768")
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", str(5 * 3600 + 40 * 60)))
@@ -23,13 +27,43 @@ def send(chat, text):
     for i in range(0, len(text), 4000):
         tg("sendMessage", data={"chat_id": chat, "text": text[i:i+4000]})
 
-def gemini(prompt, as_json=False):
+def _gemini(prompt, as_json):
     body = {"contents": [{"parts": [{"text": prompt}]}]}
     if as_json:
         body["generationConfig"] = {"responseMimeType": "application/json"}
     r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
                       params={"key": GEMINI}, json=body, timeout=300).json()
     return r["candidates"][0]["content"]["parts"][0]["text"]
+
+def _openai_style(url, key, model, prompt, as_json):
+    if as_json:
+        prompt += "\nReturn ONLY valid JSON, no markdown."
+    r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=300,
+                      json={"model": model, "messages": [{"role": "user", "content": prompt}]}).json()
+    out = r["choices"][0]["message"]["content"].strip()
+    if as_json and out.startswith("```"):
+        out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
+    return out
+
+def gemini(prompt, as_json=False):
+    """AI call with automatic fallback: Gemini -> OpenRouter (free models) -> Groq."""
+    chain = []
+    if GEMINI: chain.append(("Gemini", lambda: _gemini(prompt, as_json)))
+    if OPENROUTER:
+        for m in OR_MODELS:
+            chain.append((f"OpenRouter {m}", lambda m=m: _openai_style(
+                "https://openrouter.ai/api/v1/chat/completions", OPENROUTER, m.strip(), prompt, as_json)))
+    if GROQ: chain.append(("Groq", lambda: _openai_style(
+        "https://api.groq.com/openai/v1/chat/completions", GROQ, GROQ_MODEL, prompt, as_json)))
+    errs = []
+    for name, fn in chain:
+        try:
+            out = fn()
+            if as_json: json.loads(out)
+            return out
+        except Exception as e:
+            errs.append(f"{name}: {e}"); print("fallback", name, e)
+    raise RuntimeError("सभी AI सेवाएँ विफल: " + " | ".join(errs)[:500])
 
 def make_mcq_pdf(subject, topic, n):
     prompt = (f"You are an expert Bihar university (LNMU) exam setter. Create exactly {n} high-quality "
