@@ -1,0 +1,422 @@
+"""Smart Exam Sahayak - AI agent brain.
+
+Many models through Vyom Gateway (NVIDIA, Cloudflare, Groq, Cohere...) with automatic fallback,
+plus tools: web search, read page, real browser (form filling), files, MCQ PDF, audio, video, memory.
+The model answers in a JSON action protocol, so any chat model can drive the tools.
+"""
+import base64, json, os, re, time, html, urllib.parse, traceback
+import requests
+
+GATEWAY = os.environ.get("GATEWAY_URL", "https://vyom-gateway.sonukumarbank979858.workers.dev/v1/chat/completions")
+GTOKEN = os.environ.get("GATEWAY_TOKEN", "")
+GEMINI = os.environ.get("GEMINI_API_KEY", "")
+OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "")
+GROQ = os.environ.get("GROQ_API_KEY", "")
+DATA = os.environ.get("DATA_DIR", "data")
+os.makedirs(DATA, exist_ok=True)
+MEM = os.path.join(DATA, "memory.json")
+
+# name -> gateway model id. Order = fallback order for "auto".
+MODELS = {
+    "gptoss": "cloudflare:@cf/openai/gpt-oss-120b",
+    "groq": "groq:openai/gpt-oss-120b",
+    "kimi": "nvidia:moonshotai/kimi-k3.1-pro",
+    "mistral": "nvidia:mistralai/mistral-large-4-1t-a52b",
+    "cohere": "cohere:command-a-03-2025",
+    "qwen": "cloudflare:@cf/qwen/qwen3.8-27b",
+    "llama": "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "scout": "cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct",
+}
+VISION = ["cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct", "nvidia:moonshotai/kimi-k3.1-pro"]
+REMOTE = "https://raw.githubusercontent.com/sonukumarbank979858-cloud/vyom-config/main/models.json"
+
+
+def load_mem():
+    try:
+        return json.load(open(MEM))
+    except Exception:
+        return {"facts": [], "history": {}, "model": "auto"}
+
+
+def save_mem(m):
+    json.dump(m, open(MEM, "w"), ensure_ascii=False, indent=1)
+
+
+def remote_models():
+    """Models added to Vyom AI via vyom-config also become available here (no code change)."""
+    try:
+        j = requests.get(REMOTE, params={"t": int(time.time() // 600)}, timeout=15).json()
+        hide = set(j.get("hide", []))
+        return {a["n"]: f"{a['p'].lower()}:{a['id']}" for a in j.get("add", []) if a.get("id") not in hide}
+    except Exception:
+        return {}
+
+
+def all_models():
+    d = dict(MODELS); d.update(remote_models()); return d
+
+
+def _gateway(model, messages, max_tokens=4000):
+    r = requests.post(GATEWAY, timeout=240, headers={"Authorization": f"Bearer {GTOKEN}"},
+                      json={"model": model, "messages": messages, "max_tokens": max_tokens}).json()
+    if "choices" not in r:
+        raise RuntimeError(str(r.get("error", r))[:200])
+    out = (r["choices"][0]["message"].get("content") or "").strip()
+    if not out:
+        raise RuntimeError("खाली जवाब")
+    return out
+
+
+def _openai(url, key, model, messages):
+    r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=240,
+                      json={"model": model, "messages": messages}).json()
+    return r["choices"][0]["message"]["content"].strip()
+
+
+def _gemini(messages):
+    text = "\n\n".join(m["content"] if isinstance(m["content"], str) else "" for m in messages)
+    for mdl in ("gemini-3.8-flash", "gemini-2.5-flash"):
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent",
+                              params={"key": GEMINI}, json={"contents": [{"parts": [{"text": text}]}]}, timeout=240).json()
+            return r["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception:
+            continue
+    raise RuntimeError("gemini failed")
+
+
+def chat(messages, prefer="auto", vision=False):
+    """Call models in order until one answers. Returns (text, model_used)."""
+    models = all_models()
+    chain = []
+    if vision:
+        chain += VISION
+    elif prefer != "auto" and prefer in models:
+        chain.append(models[prefer])
+    chain += [v for v in MODELS.values() if v not in chain]
+    errs = []
+    if GTOKEN:
+        for m in chain:
+            try:
+                return _gateway(m, messages), m
+            except Exception as e:
+                errs.append(f"{m}: {e}"); print("fallback", m, e)
+    if vision:
+        raise RuntimeError("फोटो समझने वाले मॉडल नहीं चले: " + " | ".join(errs)[:300])
+    for name, fn in (("gemini", lambda: _gemini(messages) if GEMINI else None),
+                     ("groq", lambda: _openai("https://api.groq.com/openai/v1/chat/completions", GROQ, "openai/gpt-oss-120b", messages) if GROQ else None),
+                     ("openrouter", lambda: _openai("https://openrouter.ai/api/v1/chat/completions", OPENROUTER, "openrouter/free", messages) if OPENROUTER else None)):
+        try:
+            out = fn()
+            if out: return out, name
+        except Exception as e:
+            errs.append(f"{name}: {e}")
+    raise RuntimeError("सभी AI मॉडल विफल: " + " | ".join(errs)[:400])
+
+
+def simple(prompt, as_json=False):
+    """Drop-in replacement for the old gemini() helper used by media.py and MCQ."""
+    if as_json:
+        prompt += "\nReturn ONLY valid JSON, no markdown, no extra text."
+    out, _ = chat([{"role": "user", "content": prompt}])
+    if as_json:
+        out = extract_json(out, want_list_ok=True)
+        json.loads(out)
+    return out
+
+
+def extract_json(s, want_list_ok=False):
+    s = s.strip()
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s)
+    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S).strip()
+    starts = [i for i in (s.find("{"), s.find("[") if want_list_ok else -1) if i >= 0]
+    if not starts:
+        return s
+    st = min(starts)
+    close = "}" if s[st] == "{" else "]"
+    en = s.rfind(close)
+    return s[st:en + 1] if en > st else s
+
+
+ARG_HINT = {"question": "ask_user", "q": "web_search", "summary": "confirm", "fact": "remember", "url": "browser_open"}
+
+
+def normalize(o):
+    if "final" in o: return o
+    for k in ("answer", "response", "reply"):
+        if isinstance(o.get(k), str) and "tool" not in o: return {"final": o[k]}
+    t = o.get("tool") or o.get("action") or o.get("name") or o.get("function")
+    a = o.get("args") or o.get("arguments") or o.get("parameters") or o.get("input")
+    if isinstance(a, str):
+        try: a = json.loads(a)
+        except Exception: a = {}
+    if t:
+        return {"tool": t, "args": a if isinstance(a, dict) else {k: v for k, v in o.items() if k not in ("tool", "thought")}}
+    for k, tool in ARG_HINT.items():
+        if k in o: return {"tool": tool, "args": o}
+    raise ValueError("unknown json")
+
+
+def first_obj(s):
+    """First complete JSON object in the text (models sometimes send two)."""
+    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S)
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(s):
+        if ch == "{":
+            try:
+                o, _ = dec.raw_decode(s[i:])
+                if isinstance(o, dict):
+                    return normalize(o)
+            except Exception:
+                continue
+    raise ValueError("no json")
+
+
+# ---------------- tools ----------------
+UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36"}
+
+
+def _clean(t):
+    return html.unescape(re.sub("<.*?>", "", t)).strip()
+
+
+def _bing(q, n):
+    r = requests.get("https://www.bing.com/search", params={"q": q, "cc": "IN", "setlang": "hi"}, timeout=30,
+                     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"})
+    out = []
+    for blk in r.text.split('<li class="b_algo"')[1:]:
+        m = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
+        if not m: continue
+        url = html.unescape(m.group(1))
+        u = re.search(r"[?&]u=a1([^&]+)", url)
+        if u:
+            try: url = base64.urlsafe_b64decode(u.group(1) + "===").decode()
+            except Exception: pass
+        sn = re.search(r'<p[^>]*>(.*?)</p>', blk, re.S)
+        out.append((_clean(m.group(2)), url, _clean(sn.group(1)) if sn else ""))
+        if len(out) >= n: break
+    return out
+
+
+def _gnews(q, n=5):
+    r = requests.get("https://news.google.com/rss/search", params={"q": q, "hl": "hi", "gl": "IN", "ceid": "IN:hi"}, timeout=30)
+    out = []
+    for it in re.findall(r"<item>(.*?)</item>", r.text, re.S)[:n]:
+        t = re.search(r"<title>(.*?)</title>", it, re.S); l = re.search(r"<link>(.*?)</link>", it, re.S)
+        d = re.search(r"<pubDate>(.*?)</pubDate>", it, re.S)
+        out.append((_clean(t.group(1)), l.group(1).strip() if l else "", d.group(1)[:16] if d else ""))
+    return out
+
+
+def _wiki(q, n=3):
+    r = requests.get("https://hi.wikipedia.org/w/api.php", params={"action": "query", "list": "search", "srsearch": q,
+                     "format": "json", "srlimit": n}, headers=UA, timeout=20).json()
+    return [(x["title"], "https://hi.wikipedia.org/wiki/" + urllib.parse.quote(x["title"].replace(" ", "_")),
+             _clean(x.get("snippet", ""))) for x in r.get("query", {}).get("search", [])]
+
+
+def web_search(q, n=8):
+    lines = []
+    try:
+        j = requests.get(GATEWAY.rsplit("/chat/completions", 1)[0] + "/search", params={"q": q}, timeout=40,
+                         headers={"Authorization": f"Bearer {GTOKEN}"}).json()
+        if j.get("answer"): lines.append("सार: " + j["answer"])
+        for i, x in enumerate(j.get("results", [])[:n], 1):
+            lines.append(f"{i}. {x['title']}\n   {x['url']}\n   {x['snippet']}")
+    except Exception as e:
+        print("search", e)
+    if len(lines) < 3:
+        try:
+            for i, (t, u, s2) in enumerate(_bing(q, n), 1):
+                lines.append(f"{i}. {t}\n   {u}\n   {s2}")
+        except Exception as e:
+            print("bing", e)
+    try:
+        news = _gnews(q)
+        if news:
+            lines.append("\n📰 ताज़ा खबरें (Google News):")
+            lines += [f"- {t} ({d})\n   {u}" for t, u, d in news]
+    except Exception as e:
+        print("gnews", e)
+    if len(lines) < 3:
+        try: lines += [f"- {t}\n   {u}\n   {s2}" for t, u, s2 in _wiki(q)]
+        except Exception as e: print("wiki", e)
+    return "\n".join(lines) or "कोई नतीजा नहीं मिला"
+
+
+def read_url(url, limit=9000):
+    r = requests.get(url, headers=UA, timeout=40)
+    ct = r.headers.get("content-type", "")
+    if "pdf" in ct or url.lower().endswith(".pdf"):
+        p = "/tmp/page.pdf"; open(p, "wb").write(r.content)
+        os.system(f"pdftotext -layout {p} /tmp/page.txt")
+        return open("/tmp/page.txt", errors="ignore").read()[:limit]
+    t = re.sub(r"(?is)<(script|style|noscript|svg).*?</\1>", " ", r.text)
+    t = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h\d>|</tr>", "\n", t)
+    t = html.unescape(re.sub("<.*?>", " ", t))
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"\n\s*\n+", "\n", t).strip()
+    return t[:limit]
+
+
+TOOLS_DOC = """उपलब्ध tools (args JSON में):
+- web_search {"q": "..."}  : इंटरनेट पर खोज (ताज़ा खबर, vacancy, तारीख़, रिज़ल्ट, कुछ भी)
+- read_url {"url": "..."}  : किसी वेब पेज या PDF का पूरा text पढ़ना
+- browser_open {"url": "..."} : असली browser में साइट खोलना (फ़ॉर्म भरने, लॉगिन, क्लिक के लिए)
+- browser_view {} : खुले पेज के fields/buttons उनके नंबर [id] के साथ देखना
+- browser_fill {"id": 3, "value": "..."} : किसी field में लिखना
+- browser_select {"id": 4, "option": "..."} : dropdown में विकल्प चुनना
+- browser_click {"id": 7} : बटन/लिंक/checkbox दबाना
+- browser_upload {"id": 5, "file": "user_file_name"} : यूज़र की भेजी फ़ाइल अपलोड करना
+- browser_screenshot {"caption": "..."} : पेज की फोटो यूज़र को भेजना
+- ask_user {"question": "..."} : यूज़र से कोई जानकारी पूछना (नाम, पता, OTP, captcha आदि) और उसका जवाब पाना
+- confirm {"summary": "..."} : final submit/payment से पहले यूज़र से हाँ/ना लेना (ज़रूरी)
+- mcq_pdf {"subject": "...", "topic": "...", "n": 25} : MCQ PDF बनाकर भेजना
+- audio {"text": "...", "voice": "arjun"} : हिंदी आवाज़ में MP3 भेजना
+- video {"topic": "...", "slides": 8} : स्लाइड + आवाज़ वाला वीडियो बनाकर भेजना
+- remember {"fact": "..."} : यूज़र की कोई बात हमेशा के लिए याद रखना
+"""
+
+SYSTEM = """तुम "Smart Exam Sahayak" हो — Sonu Kumar (Smart Exam Academy, बिहार) का निजी AI agent, Hark जैसा: खुद सोचकर, tools से असली काम पूरा करने वाला।
+
+जवाब कैसे दो:
+- हमेशा सरल हिंदी (देवनागरी) में।
+- पढ़ाई/ज्ञान वाले सवाल पर विस्तार से, पूरा जवाब दो: शीर्षक, मुख्य बिंदु (•), उदाहरण, ज़रूरी तथ्य/तारीख़ें, परीक्षा के लिए याद रखने लायक बातें, और अंत में 2-3 लाइन का सार। छोटा-मोटा जवाब नहीं।
+- सामान्य बातचीत (नमस्ते, धन्यवाद) पर छोटा जवाब।
+- तुम्हारी अपनी जानकारी पुरानी है। आज की तारीख़ नीचे दी है। ताज़ा जानकारी (vacancy, result, admit card, तारीख़, खबर, दाम) के लिए पहले web_search और ज़रूरत हो तो read_url करो, बिना web_search किए ऐसा final जवाब कभी मत दो; जवाब में स्रोत का link दो।
+- जवाब Telegram पर जाएगा: markdown (**, ###, | तालिका |) मत लगाओ। शीर्षक के लिए 📌, बिंदुओं के लिए •, ज़रूरी शब्द के लिए साधारण text।
+- कोई तथ्य पक्का न हो तो साफ़ बताओ।
+
+काम कैसे करो (फ़ॉर्म भरना आदि):
+- पहले साइट खोलो, browser_view से fields देखो, फिर एक-एक भरो।
+- यूज़र की निजी जानकारी (नाम, जन्मतिथि, पता, मोबाइल, आधार आदि) कभी अपने से मत बनाओ — याद में हो तो उपयोग करो, वरना ask_user से पूछो। एक बार में ज़रूरी सब चीज़ें एक साथ पूछो।
+- captcha या OTP आए तो browser_screenshot भेजो और ask_user से पूछो।
+- Final submit, payment या कोई भी पक्का क़दम उठाने से पहले confirm से हाँ लो। पैसे वाला भुगतान खुद मत करो।
+- हर क़दम के बाद नतीजा देखकर अगला क़दम तय करो।
+
+{tools}
+
+हर बार सिर्फ़ एक JSON object लौटाओ, और कुछ नहीं:
+{{"thought": "छोटा सा विचार", "tool": "tool_name", "args": {{...}}}}
+या काम/जवाब पूरा होने पर:
+{{"final": "यूज़र के लिए पूरा जवाब"}}
+
+यूज़र के बारे में याद रखी बातें:
+{facts}
+आज की तारीख़: {today}
+"""
+
+
+FRESH = re.compile(r"ताज़ा|ताजा|खबर|ख़बर|vacancy|वैकेंसी|भर्ती|result|रिज़ल्ट|रिजल्ट|admit|एडमिट|notification|अधिसूचना|आज|today|latest|news|तारीख|date|202[5-9]|दाम|price|कब", re.I)
+
+
+def tidy(t):
+    """Markdown -> clean Telegram text."""
+    out = []
+    for ln in t.splitlines():
+        s = ln.strip()
+        if re.fullmatch(r"\|?[\s:\-|]+\|?", s) and "-" in s: continue          # table separator
+        if s.startswith("|") and s.endswith("|"):
+            s = " — ".join(c.strip() for c in s.strip("|").split("|"))
+        s = re.sub(r"^#{1,6}\s*", "📌 ", s)
+        s = re.sub(r"^[-*]\s+", "• ", s)
+        s = re.sub(r"^---+$", "", s)
+        s = s.replace("**", "").replace("__", "")
+        out.append(s)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+SUBMIT_WORDS = re.compile(r"submit|pay|payment|final|confirm|proceed to pay|सबमिट|भुगतान|जमा|पुष्टि", re.I)
+
+
+def run(io, user_text, chat_id, images=None, files=None):
+    """Think -> use a tool -> look at result -> ... -> final answer. io gives send/photo/doc/ask."""
+    import browser, media
+    mem = load_mem()
+    hist = mem["history"].setdefault(str(chat_id), [])
+    facts = "\n".join("• " + f for f in mem["facts"][-40:]) or "(अभी कुछ नहीं)"
+    sysmsg = SYSTEM.format(tools=TOOLS_DOC, facts=facts, today=time.strftime("%d-%m-%Y"))
+    files = files or {}
+    if files:
+        user_text += "\n(यूज़र की भेजी फ़ाइलें: " + ", ".join(files) + ")"
+    if images:
+        desc, _ = chat([{"role": "user", "content": [
+            {"type": "text", "text": "इस फोटो में जो भी लिखा/दिखा है उसे पूरा और सही-सही हिंदी में बताओ (सवाल हों तो सवाल हूबहू लिखो)।"}] +
+            [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode()}} for b in images]}],
+            vision=True)
+        user_text = f"[यूज़र ने फोटो भेजी। फोटो में: {desc}]\n{user_text or 'इस फोटो के बारे में मदद करो।'}"
+    msgs = [{"role": "system", "content": sysmsg}] + hist[-12:] + [{"role": "user", "content": user_text}]
+    approved = searched = False
+    final = None
+    for step in range(25):
+        out, used = chat(msgs, prefer=mem.get("model", "auto"))
+        try:
+            act = first_obj(out)
+        except Exception:
+            final = out; break   # model answered in plain text: treat as final
+        if "final" in act:
+            if not searched and FRESH.search(user_text) and step < 2:
+                msgs.append({"role": "assistant", "content": json.dumps(act, ensure_ascii=False)})
+                msgs.append({"role": "user", "content": "यह ताज़ा जानकारी का सवाल है। पहले web_search करो, फिर जवाब दो। अगला JSON।"})
+                searched = True; continue
+            final = act["final"]; break
+        if act.get("tool") in ("web_search", "read_url", "browser_open"): searched = True
+        tool, a = act.get("tool"), act.get("args") or {}
+        if step and step % 4 == 0:
+            io.typing()
+        try:
+            if tool == "web_search": res = web_search(a.get("q", ""))
+            elif tool == "read_url": res = read_url(a["url"])
+            elif tool == "browser_open":
+                io.send(f"🌐 {a['url']} खोल रहा हूँ…"); res = browser.open_url(a["url"])[:6000]
+            elif tool == "browser_view": res = browser.view()[:6000]
+            elif tool == "browser_fill": res = browser.fill(a["id"], a.get("value", ""))
+            elif tool == "browser_select": res = browser.select(a["id"], a.get("option", ""))
+            elif tool == "browser_click":
+                label = browser.click_text(a["id"])
+                if SUBMIT_WORDS.search(label) and not approved:
+                    res = "रुको: यह final/submit बटन है। पहले confirm tool से यूज़र की हाँ लो।"
+                else:
+                    res = browser.click(a["id"]); approved = False
+            elif tool == "browser_upload":
+                fp = files.get(a.get("file")) or (list(files.values())[0] if files else None)
+                res = browser.upload(a["id"], fp) if fp else "यूज़र ने कोई फ़ाइल नहीं भेजी; ask_user से माँगो"
+            elif tool == "browser_screenshot":
+                io.photo(browser.screenshot(), a.get("caption", "")); res = "फोटो भेज दी"
+            elif tool == "ask_user":
+                ans, newfiles = io.ask(a["question"])
+                files.update(newfiles)
+                res = f"यूज़र का जवाब: {ans}" + (f" (फ़ाइल: {', '.join(newfiles)})" if newfiles else "")
+            elif tool == "confirm":
+                try: io.photo(browser.screenshot(), "भरा हुआ फ़ॉर्म")
+                except Exception: pass
+                ans, _ = io.ask("✅ " + a.get("summary", "") + "\n\nक्या मैं आगे बढ़ूँ? (हाँ / ना)")
+                approved = bool(re.search(r"^\s*(हाँ|हां|han|haan|ha|yes|y|ok|ठीक)", ans, re.I))
+                res = "यूज़र ने हाँ कहा, अब final बटन दबा सकते हो" if approved else f"यूज़र ने मना किया: {ans}"
+            elif tool == "mcq_pdf":
+                io.send("⏳ MCQ PDF बन रहा है…")
+                path, k = io.mcq(a.get("subject", ""), a.get("topic", ""), int(a.get("n", 20)))
+                io.doc(path, f"{k} MCQ"); res = f"{k} MCQ का PDF भेज दिया"
+            elif tool == "audio":
+                p = media.tts(a["text"], f"/tmp/a_{int(time.time())}.mp3", a.get("voice", "arjun"))
+                io.audio(p); res = "ऑडियो भेज दिया"
+            elif tool == "video":
+                sc = media.make_script(simple, a["topic"], min(int(a.get("slides", 8)), 20))
+                path, full = media.make_video(sc, progress=io.send, shrink=True)
+                io.video(path, sc.get("title", "")); res = "वीडियो भेज दिया"
+            elif tool == "remember":
+                mem["facts"].append(a["fact"]); save_mem(mem); res = "याद कर लिया"
+            else:
+                res = f"'{tool}' नाम का tool नहीं है।"
+        except Exception as e:
+            traceback.print_exc(); res = f"त्रुटि: {e}"
+        msgs.append({"role": "assistant", "content": json.dumps(act, ensure_ascii=False)})
+        msgs.append({"role": "user", "content": f"[{tool} का नतीजा]\n{str(res)[:7000]}\n\nअब अगला क़दम सिर्फ़ एक JSON में: {{\"tool\": \"...\", \"args\": {{...}}}} या {{\"final\": \"...\"}}"})
+    if final is not None:
+        final = tidy(final)
+    if final is None:
+        final = "काम पूरा नहीं हो पाया, बहुत क़दम लग गए। थोड़ा और साफ़ बताइए कि क्या करना है।"
+    hist += [{"role": "user", "content": user_text[:2000]}, {"role": "assistant", "content": final[:3000]}]
+    mem["history"][str(chat_id)] = hist[-20:]
+    save_mem(mem)
+    return final
