@@ -5,9 +5,9 @@ import media, gdrive
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
-GEMINI = os.environ.get("GEMINI_API_KEY", "")
-OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "")
-GROQ = os.environ.get("GROQ_API_KEY", "")
+GEMINI = os.environ.get("GEMINI_API_KEY", "").strip()
+OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "").strip()
+GROQ = os.environ.get("GROQ_API_KEY", "").strip()
 OR_MODELS = os.environ.get("OPENROUTER_MODELS", "deepseek/deepseek-chat-v3-0324:free,meta-llama/llama-3.3-70b-instruct:free,qwen/qwen-2.5-72b-instruct:free").split(",")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
 OWNER = int(os.environ.get("OWNER_ID") or "7413273768")
@@ -44,6 +44,7 @@ def _gemini(prompt, as_json):
         body["generationConfig"] = {"responseMimeType": "application/json"}
     r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
                       params={"key": GEMINI}, json=body, timeout=300).json()
+    if "candidates" not in r: raise RuntimeError(str(r.get("error", r))[:200])
     return r["candidates"][0]["content"]["parts"][0]["text"]
 
 def _openai_style(url, key, model, prompt, as_json):
@@ -51,6 +52,7 @@ def _openai_style(url, key, model, prompt, as_json):
         prompt += "\nReturn ONLY valid JSON, no markdown."
     r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=300,
                       json={"model": model, "messages": [{"role": "user", "content": prompt}]}).json()
+    if "choices" not in r: raise RuntimeError(str(r.get("error", r))[:200])
     out = r["choices"][0]["message"]["content"].strip()
     if as_json and out.startswith("```"):
         out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
@@ -273,7 +275,16 @@ def handle(msg):
     send(chat, gemini("Reply in simple Hindi (Devanagari). You are Smart Exam Sahayak, helper for "
                       "Smart Exam Academy (Bihar university exam prep). User: " + text))
 
+def selftest():
+    def info(k): return f"len={len(k)} ascii={k.isascii()} start={k[:3]!r}"
+    print("KEYS gemini", info(GEMINI), "openrouter", info(OPENROUTER), "groq", info(GROQ))
+    for name, fn in [("Gemini", lambda: _gemini("नमस्ते, एक शब्द में उत्तर दो", False)),
+                     ("Groq", lambda: _openai_style("https://api.groq.com/openai/v1/chat/completions", GROQ, GROQ_MODEL, "Say hi", False))]:
+        try: print("SELFTEST", name, "OK", fn()[:40])
+        except Exception as e: print("SELFTEST", name, "FAIL", e)
+
 def main():
+    selftest()
     end, offset = time.time() + RUN_SECONDS, None
     while time.time() < end:
         try:
