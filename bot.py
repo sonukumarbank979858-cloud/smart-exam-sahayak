@@ -235,6 +235,10 @@ def handle(msg):
         return send(chat, f"⏰ रोज़ {st['time']} IST · {'चालू' if st['on'] else 'बंद'}\nअगले 5: " + ", ".join(nxt))
     if text.startswith("/script"):
         topic = text[7:].strip()
+        if not topic and LAST_SCRIPT.get(chat):
+            full = LAST_SCRIPT[chat]
+            for i in range(0, len(full), 3900): send(chat, ("📜 पिछले वीडियो की स्क्रिप्ट:\n\n" if i == 0 else "") + full[i:i+3900])
+            return
         if not topic: return send(chat, "ऐसे लिखिए: /script ध्वनि अध्याय one shot")
         send(chat, "✍️ स्क्रिप्ट लिख रहा हूँ…")
         sc = media.make_script(gemini, topic)
