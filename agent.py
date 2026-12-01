@@ -8,10 +8,17 @@ import base64, json, os, re, time, html, urllib.parse, traceback
 import requests
 
 GATEWAY = os.environ.get("GATEWAY_URL", "https://vyom-gateway.sonukumarbank979858.workers.dev/v1/chat/completions")
-GTOKEN = os.environ.get("GATEWAY_TOKEN", "")
-GEMINI = os.environ.get("GEMINI_API_KEY", "")
-OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "")
-GROQ = os.environ.get("GROQ_API_KEY", "")
+def _key(name):
+    """Secret साफ़ करो; ग़लत (non-ASCII) key header में 'latin-1' error देती है, उसे छोड़ दो।"""
+    v = os.environ.get(name, "").strip()
+    if v and not v.isascii():
+        print(f"WARNING: {name} में ग़लत अक्षर हैं — इसे GitHub secret में दोबारा डालें"); return ""
+    return v
+
+GTOKEN = _key("GATEWAY_TOKEN")
+GEMINI = _key("GEMINI_API_KEY")
+OPENROUTER = _key("OPENROUTER_API_KEY")
+GROQ = _key("GROQ_API_KEY")
 DATA = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA, exist_ok=True)
 MEM = os.path.join(DATA, "memory.json")
@@ -91,7 +98,7 @@ def _openai(url, key, model, messages):
 
 def _gemini(messages):
     text = "\n\n".join(m["content"] if isinstance(m["content"], str) else "" for m in messages)
-    for mdl in ("gemini-3.8-flash", "gemini-2.5-flash"):
+    for mdl in ("gemini-3.8-flash", "gemini-flash-latest"):
         try:
             r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent",
                               params={"key": GEMINI}, json={"contents": [{"parts": [{"text": text}]}]}, timeout=240).json()
@@ -101,7 +108,7 @@ def _gemini(messages):
     raise RuntimeError("gemini failed")
 
 
-def chat(messages, prefer="auto", vision=False):
+def chat(messages, prefer="auto", vision=False, max_tokens=4000, check=None):
     """Call models in order until one answers. Returns (text, model_used)."""
     models = all_models()
     chain = []
@@ -114,7 +121,9 @@ def chat(messages, prefer="auto", vision=False):
     if GTOKEN:
         for m in chain:
             try:
-                return _gateway(m, messages), m
+                out = _gateway(m, messages, max_tokens)
+                if check: out = check(out)
+                return out, m
             except Exception as e:
                 errs.append(f"{m}: {e}"); print("fallback", m, e)
     if vision:
@@ -124,6 +133,7 @@ def chat(messages, prefer="auto", vision=False):
                      ("openrouter", lambda: _openai("https://openrouter.ai/api/v1/chat/completions", OPENROUTER, "openrouter/free", messages) if OPENROUTER else None)):
         try:
             out = fn()
+            if out and check: out = check(out)
             if out: return out, name
         except Exception as e:
             errs.append(f"{name}: {e}")
@@ -131,13 +141,13 @@ def chat(messages, prefer="auto", vision=False):
 
 
 def simple(prompt, as_json=False):
-    """Drop-in replacement for the old gemini() helper used by media.py and MCQ."""
+    """MCQ, स्क्रिप्ट, वन-शॉट, कहानी के लिए। JSON टूटा हो तो अगला मॉडल अपने-आप।"""
+    check = None
     if as_json:
         prompt += "\nReturn ONLY valid JSON, no markdown, no extra text."
-    out, _ = chat([{"role": "user", "content": prompt}])
-    if as_json:
-        out = extract_json(out, want_list_ok=True)
-        json.loads(out)
+        def check(out):
+            out = extract_json(out, want_list_ok=True); json.loads(out); return out
+    out, _ = chat([{"role": "user", "content": prompt}], max_tokens=8000, check=check)
     return out
 
 

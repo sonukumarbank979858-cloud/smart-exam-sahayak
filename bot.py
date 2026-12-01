@@ -1,22 +1,20 @@
-"""Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions)."""
-import json, os, time, html, traceback, requests
+"""Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions).
+AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
+import json, os, re, time, html, traceback, requests
 import datetime as dt
-import media, gdrive
+import media, gdrive, agent
 from datetime import datetime
 
-TOKEN = os.environ["TELEGRAM_TOKEN"]
-GEMINI = os.environ.get("GEMINI_API_KEY", "").strip()
-OPENROUTER = os.environ.get("OPENROUTER_API_KEY", "").strip()
-GROQ = os.environ.get("GROQ_API_KEY", "").strip()
-OR_MODELS = os.environ.get("OPENROUTER_MODELS", "deepseek/deepseek-chat-v3-0324:free,meta-llama/llama-3.3-70b-instruct:free,qwen/qwen-2.5-72b-instruct:free").split(",")
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 OWNER = int(os.environ.get("OWNER_ID") or "7413273768")
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", str(5 * 3600 + 40 * 60)))
 TG = f"https://api.telegram.org/bot{TOKEN}"
 
-HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ।\n\n"
-        "• कुछ भी पूछिए — मैं हिंदी में जवाब दूँगा।\n"
+HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई AI मॉडल से चलने वाला agent।\n\n"
+        "• कुछ भी पूछिए — विस्तार से हिंदी में जवाब, ज़रूरत हो तो इंटरनेट पर खोजकर।\n"
+        "• काम बताइए — जैसे 'इस साइट पर फ़ॉर्म भर दो'। captcha/OTP/final submit पर मैं आपसे पूछूँगा।\n"
+        "• फोटो/PDF भेजिए — पढ़कर समझाऊँगा। कोड लिखवाइए — चलाकर जाँचूँगा।\n"
+        "• /models, /model kimi (auto = अपने-आप) · याद रखो … · /yaad · /reset\n"
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
         "  उदाहरण: /mcq इतिहास MJC-4 | पुनर्जागरण | 25\n"
         "  → उत्तर व व्याख्या सहित PDF\n"
@@ -37,26 +35,6 @@ def tg(method, **kw):
 def send(chat, text):
     for i in range(0, len(text), 4000):
         tg("sendMessage", data={"chat_id": chat, "text": text[i:i+4000]})
-
-def _gemini(prompt, as_json):
-    body = {"contents": [{"parts": [{"text": prompt}]}]}
-    if as_json:
-        body["generationConfig"] = {"responseMimeType": "application/json"}
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-                      params={"key": GEMINI}, json=body, timeout=300).json()
-    if "candidates" not in r: raise RuntimeError(str(r.get("error", r))[:200])
-    return r["candidates"][0]["content"]["parts"][0]["text"]
-
-def _openai_style(url, key, model, prompt, as_json):
-    if as_json:
-        prompt += "\nReturn ONLY valid JSON, no markdown."
-    r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=300,
-                      json={"model": model, "messages": [{"role": "user", "content": prompt}]}).json()
-    if "choices" not in r: raise RuntimeError(str(r.get("error", r))[:200])
-    out = r["choices"][0]["message"]["content"].strip()
-    if as_json and out.startswith("```"):
-        out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
-    return out
 
 def send_file(chat, path, method, field, caption="", always_drive=False):
     """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent."""
@@ -82,24 +60,8 @@ def download(file_id, out):
     return out
 
 def gemini(prompt, as_json=False):
-    """AI call with automatic fallback: Gemini -> OpenRouter (free models) -> Groq."""
-    chain = []
-    if GEMINI: chain.append(("Gemini", lambda: _gemini(prompt, as_json)))
-    if OPENROUTER:
-        for m in OR_MODELS:
-            chain.append((f"OpenRouter {m}", lambda m=m: _openai_style(
-                "https://openrouter.ai/api/v1/chat/completions", OPENROUTER, m.strip(), prompt, as_json)))
-    if GROQ: chain.append(("Groq", lambda: _openai_style(
-        "https://api.groq.com/openai/v1/chat/completions", GROQ, GROQ_MODEL, prompt, as_json)))
-    errs = []
-    for name, fn in chain:
-        try:
-            out = fn()
-            if as_json: json.loads(out)
-            return out
-        except Exception as e:
-            errs.append(f"{name}: {e}"); print("fallback", name, e)
-    raise RuntimeError("सभी AI सेवाएँ विफल: " + " | ".join(errs)[:500])
+    """सारे AI काम (MCQ, स्क्रिप्ट, वन-शॉट, कहानी) Vyom Gateway के नए मॉडल से, अपने-आप fallback।"""
+    return agent.simple(prompt, as_json)
 
 def make_mcq_pdf(subject, topic, n):
     prompt = (f"You are an expert Bihar university (LNMU) exam setter. Create exactly {n} high-quality "
@@ -189,7 +151,10 @@ def handle(msg):
         return send(chat, f"आपका ID: {uid}")
     if OWNER and uid != OWNER:
         return send(chat, "माफ़ कीजिए, यह bot निजी है।")
-    if text in ("/start", "/help", ""):
+    if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
+        m = agent.load_mem(); m["facts"].append(text.split(maxsplit=2)[-1]); agent.save_mem(m)
+        return send(chat, "✅ याद कर लिया।")
+    if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
         return send(chat, HELP)
     if text.startswith("/audio"):
         body = text[6:].strip() or (msg.get("reply_to_message") or {}).get("text", "")
@@ -271,26 +236,85 @@ def handle(msg):
             tg("sendDocument", data={"chat_id": chat, "caption": f"{parts[0]} · {parts[1]} · {k} MCQ"},
                files={"document": (os.path.basename(path), f, "application/pdf")})
         return
+    if text.startswith("/models"):
+        ms = agent.all_models(); cur = agent.load_mem().get("model", "auto")
+        return send(chat, f"अभी: {cur}\n\n" + "\n".join(f"• {k} → {v}" for k, v in ms.items()) + "\n\nबदलें: /model kimi  (या /model auto)")
+    if text.startswith("/model"):
+        name = text[6:].strip() or "auto"
+        if name != "auto" and name not in agent.all_models():
+            return send(chat, "यह मॉडल सूची में नहीं है। /models देखें।")
+        m = agent.load_mem(); m["model"] = name; agent.save_mem(m)
+        return send(chat, f"✅ मॉडल: {name}")
+    if text.startswith("/yaad"):
+        f = agent.load_mem()["facts"]
+        return send(chat, "\n".join(f"{i}. {x}" for i, x in enumerate(f, 1)) or "अभी कुछ याद नहीं है।")
+    if text.startswith("/bhulo"):
+        m = agent.load_mem(); m["facts"] = []; agent.save_mem(m); return send(chat, "सब याद मिटा दी।")
+    if text.startswith("/reset"):
+        m = agent.load_mem(); m["history"].pop(str(chat), None); agent.save_mem(m); return send(chat, "नई बातचीत शुरू।")
+    images, files = [], {}
+    if msg.get("photo"):
+        images.append(open(download(msg["photo"][-1]["file_id"], f"/tmp/ph_{int(time.time())}.jpg"), "rb").read())
+        text = msg.get("caption", "") or text
+    if msg.get("document"):
+        d = msg["document"]; name = d.get("file_name") or f"file_{int(time.time())}"
+        p = download(d["file_id"], "/tmp/" + name); files[name] = p
+        text = msg.get("caption", "") or text
+        if name.lower().endswith(".pdf"):
+            os.system(f"pdftotext -layout '{p}' /tmp/doc.txt")
+            text += "\n[PDF का text]\n" + open("/tmp/doc.txt", errors="ignore").read()[:12000]
     tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
-    send(chat, gemini("Reply in simple Hindi (Devanagari). You are Smart Exam Sahayak, helper for "
-                      "Smart Exam Academy (Bihar university exam prep). User: " + text))
+    send_html(chat, agent.run(IO(chat), text, chat, images=images, files=files))
+
+
+class IO:
+    """What the agent can do in this Telegram chat."""
+    def __init__(self, chat): self.chat = chat
+    def send(self, t): send(self.chat, t)
+    def typing(self): tg("sendChatAction", data={"chat_id": self.chat, "action": "typing"})
+    def photo(self, path, cap=""):
+        with open(path, "rb") as f: tg("sendPhoto", data={"chat_id": self.chat, "caption": cap[:1000]}, files={"photo": f})
+    def doc(self, path, cap=""): send_file(self.chat, path, "sendDocument", "document", cap)
+    def audio(self, path): send_file(self.chat, path, "sendAudio", "audio", "🎙")
+    def video(self, path, cap=""): send_file(self.chat, path, "sendVideo", "video", f"🎬 {cap}"[:1000], always_drive=True)
+    def mcq(self, subject, topic, n): return make_mcq_pdf(subject, topic, min(n, 60))
+    def ask(self, question, wait=900):
+        send(self.chat, "❓ " + question)
+        global OFFSET
+        end = time.time() + wait
+        while time.time() < end:
+            r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
+            for u in r.get("result", []):
+                OFFSET = u["update_id"] + 1
+                m = u.get("message") or {}
+                if m.get("chat", {}).get("id") != self.chat: continue
+                files = {}
+                if m.get("document"):
+                    d = m["document"]; nm = d.get("file_name") or f"file_{int(time.time())}"
+                    files[nm] = download(d["file_id"], "/tmp/" + nm)
+                if m.get("photo"):
+                    nm = f"photo_{int(time.time())}.jpg"; files[nm] = download(m["photo"][-1]["file_id"], "/tmp/" + nm)
+                return (m.get("text") or m.get("caption") or ""), files
+        return "(यूज़र ने 15 मिनट में जवाब नहीं दिया — काम रोक दो)", {}
+
+
+OFFSET = None
+
 
 def selftest():
-    def info(k): return f"len={len(k)} ascii={k.isascii()} start={k[:3]!r}"
-    print("KEYS gemini", info(GEMINI), "openrouter", info(OPENROUTER), "groq", info(GROQ))
-    for name, fn in [("Gemini", lambda: _gemini("नमस्ते, एक शब्द में उत्तर दो", False)),
-                     ("Groq", lambda: _openai_style("https://api.groq.com/openai/v1/chat/completions", GROQ, GROQ_MODEL, "Say hi", False))]:
-        try: print("SELFTEST", name, "OK", fn()[:40])
-        except Exception as e: print("SELFTEST", name, "FAIL", e)
+    print("GATEWAY token", "set" if agent.GTOKEN else "MISSING")
+    try: print("SELFTEST", agent.chat([{"role": "user", "content": "नमस्ते, एक शब्द में उत्तर दो"}]))
+    except Exception as e: print("SELFTEST FAIL", e)
 
 def main():
+    global OFFSET
     selftest()
-    end, offset = time.time() + RUN_SECONDS, None
+    end = time.time() + RUN_SECONDS
     while time.time() < end:
         try:
-            r = tg("getUpdates", data={"timeout": 50, "offset": offset})
+            r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
             for u in r.get("result", []):
-                offset = u["update_id"] + 1
+                OFFSET = u["update_id"] + 1
                 if "message" in u:
                     try: handle(u["message"])
                     except Exception as e:
