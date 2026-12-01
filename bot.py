@@ -142,8 +142,10 @@ def produce(chat, kind, topic, n=None):
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
-    for i in range(0, len(full), 3900):
-        say(("📜 स्क्रिप्ट:\n\n" if i == 0 else "") + full[i:i+3900])
+    LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
+
+LAST_SCRIPT = {}
+
 
 def daily_tick():
     st = daily_state()
@@ -250,9 +252,14 @@ def handle(msg):
             n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 8
             send(chat, f"✍️ '{parts[0]}' पर {min(n,20)} स्लाइड की स्क्रिप्ट बना रहा हूँ…")
             sc = media.make_script(gemini, parts[0], min(n, 20))
-        path, full = media.make_video(sc, progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
-        send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000], always_drive=True)
-        return send(chat, "📜 स्क्रिप्ट:\n\n" + full)
+        path, full, _wd = media.make_any_video(sc, style="slides", progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
+        LAST_SCRIPT[chat] = full
+        return send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000], always_drive=True)
+    if text.strip() in ("/script", "script", "स्क्रिप्ट", "स्क्रिप्ट भेजो", "स्क्रिप्ट दिखाओ"):
+        full = LAST_SCRIPT.get(chat)
+        if not full: return send(chat, "अभी कोई स्क्रिप्ट नहीं है। पहले वीडियो बनवाइए।")
+        for i in range(0, len(full), 3900): send(chat, ("📜 स्क्रिप्ट:\n\n" if i == 0 else "") + full[i:i+3900])
+        return
     if text.startswith("/mcq"):
         parts = [p.strip() for p in text[4:].split("|")]
         if len(parts) < 2:
