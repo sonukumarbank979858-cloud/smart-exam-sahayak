@@ -8,6 +8,10 @@ from datetime import datetime
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
 OWNER = int(os.environ.get("OWNER_ID") or "7413273768")
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", str(5 * 3600 + 40 * 60)))
+START = time.time()
+JOB_LIMIT = int(os.environ.get("JOB_LIMIT_MIN", "350")) * 60      # GitHub Actions job की सीमा (timeout-minutes से थोड़ा कम)
+NEED_MIN = {"oneshot": int(os.environ.get("ONESHOT_NEED_MIN", "150")), "story": 45, "slides": 40}
+PENDING = "data/pending_video.json"
 TG = f"https://api.telegram.org/bot{TOKEN}"
 
 HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई AI मॉडल से चलने वाला agent।\n\n"
@@ -122,9 +126,46 @@ def save_daily():
         if gdrive.enabled(): gdrive.write_json("daily_state.json", _daily)
     except Exception: traceback.print_exc()
 
+def _pending(job=None, clear=False):
+    """जो वीडियो इस run में पूरा नहीं हो सकता, उसे अगले run के लिए रखो (data/ cache + Drive)।"""
+    os.makedirs("data", exist_ok=True)
+    if job is None and not clear:
+        try: return json.load(open(PENDING))
+        except Exception: pass
+        try: return gdrive.read_json("pending_video.json") if gdrive.enabled() else None
+        except Exception: return None
+    val = {} if clear else job
+    json.dump(val, open(PENDING, "w"), ensure_ascii=False)
+    try:
+        if gdrive.enabled(): gdrive.write_json("pending_video.json", val)
+    except Exception: traceback.print_exc()
+
+
+def time_left_min():
+    return (JOB_LIMIT - (time.time() - START)) / 60
+
+
+def deliver_video(chat, sc, path, caption):
+    """पूरा वीडियो Drive पर (लिंक Telegram पर)। Drive न हो तो 48 MB के भागों में Telegram पर।"""
+    mins = sc.get("video_minutes")
+    if mins: send(chat, f"✅ वीडियो तैयार: {mins} मिनट, {media.OW}x{media.OH}")
+    parts = sc.get("video_parts") or [path]
+    if gdrive.enabled() or len(parts) == 1:
+        return send_file(chat, sc.get("video_full") if gdrive.enabled() and sc.get("video_full") else path,
+                         "sendVideo", "video", caption, always_drive=True)
+    for k, p in enumerate(parts, 1):
+        send_file(chat, p, "sendVideo", "video", f"{caption} (भाग {k}/{len(parts)})"[:1000])
+
+
 def produce(chat, kind, topic, n=None):
     """kind: story | oneshot | slides. Makes video + thumbnail + YouTube text, sends to Telegram/Drive."""
     say = lambda t: send(chat, t)
+    left = time_left_min()
+    if left < NEED_MIN.get(kind, 40):
+        _pending({"chat": chat, "kind": kind, "topic": topic, "n": n})
+        return say(f"⏳ इस run में सिर्फ़ {left:.0f} मिनट बचे हैं, और यह वीडियो बनने में लगभग {NEED_MIN.get(kind, 40)} मिनट लगते हैं। "
+                   "बीच में न कटे, इसलिए अगला run शुरू होते ही (हर 6 घंटे) यह अपने-आप बनेगा और Drive लिंक यहीं आएगा।")
+    _pending(clear=True)
     if kind == "story":
         say(f"✍️ '{topic}' की कहानी लिख रहा हूँ…")
         sc = media.make_story(gemini, topic, min(n or 12, 20)); style, tag = "story", "पूरी कहानी"
@@ -132,9 +173,11 @@ def produce(chat, kind, topic, n=None):
         sc = media.make_oneshot(gemini, topic, progress=say); style, tag = "slides", "ONE SHOT"
     else:
         sc = media.make_script(gemini, topic, min(n or 8, 20)); style, tag = "slides", "REVISION"
+    t_start = time.time()
     path, full, wd = media.make_any_video(sc, style=style, progress=say, shrink=not gdrive.enabled())
     title = sc.get("title", topic)
-    send_file(chat, path, "sendVideo", "video", f"🎬 {title}"[:1000], always_drive=True)
+    say(f"⏱ बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे।")
+    deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
     try:
         th = media.thumbnail_pro(gemini, topic, title, wd, kind)
         with open(th, "rb") as f:
@@ -258,7 +301,7 @@ def handle(msg):
             sc = media.make_script(gemini, parts[0], min(n, 20))
         path, full, _wd = media.make_any_video(sc, style="slides", progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
         LAST_SCRIPT[chat] = full
-        return send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000], always_drive=True)
+        return deliver_video(chat, sc, path, f"🎬 {sc.get('title','')}"[:1000])
     if text.strip() in ("/script", "script", "स्क्रिप्ट", "स्क्रिप्ट भेजो", "स्क्रिप्ट दिखाओ"):
         full = LAST_SCRIPT.get(chat)
         if not full: return send(chat, "अभी कोई स्क्रिप्ट नहीं है। पहले वीडियो बनवाइए।")
@@ -349,6 +392,11 @@ def main():
     global OFFSET
     selftest()
     end = time.time() + RUN_SECONDS
+    job = _pending()
+    if job and job.get("topic"):                      # पिछले run से बचा वीडियो — सबसे पहले
+        send(job["chat"], f"▶️ बचा हुआ वीडियो शुरू: {job['topic']}")
+        try: produce(job["chat"], job["kind"], job["topic"], job.get("n"))
+        except Exception as e: traceback.print_exc(); send(job["chat"], f"⚠️ वीडियो नहीं बना: {e}"); _pending(clear=True)
     while time.time() < end:
         try:
             r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})

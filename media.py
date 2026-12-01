@@ -13,8 +13,15 @@ VOICES = {"arjun": "hi-IN-ArjunNeural", "madhur": "hi-IN-MadhurNeural",
           "swara": "hi-IN-SwaraNeural", "ananya": "hi-IN-AnanyaNeural",
           "aarav": "hi-IN-AaravNeural", "kunal": "hi-IN-KunalNeural", "rehaan": "hi-IN-RehaanNeural",
           "aarti": "hi-IN-AartiNeural", "kavya": "hi-IN-KavyaNeural"}
-W, H = 1280, 720
+W, H = 1280, 720   # डिज़ाइन का माप (CSS); असली वीडियो OW x OH पर बनता है
 IMG = 500  # right picture size
+RES = int(os.environ.get("VIDEO_RES", "1080"))   # 720 / 1080 / 1440 / 2160(4K)
+S = RES / 720
+OW, OH = int(round(W * S)) // 2 * 2, int(round(H * S)) // 2 * 2
+CRF = os.environ.get("VIDEO_CRF", "22")
+
+
+def P(v): return int(round(v * S))
 
 
 def run(cmd):
@@ -283,7 +290,7 @@ def slide_png(slide, idx, total, title, out_png):
            f"<div class='frame'></div><div class='foot'>{html.escape(title[:75])}</div></body></html>")
     pdf = out_png[:-4] + ".pdf"
     HTML(string=doc).write_pdf(pdf)
-    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", str(H), pdf, out_png[:-4]])
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(OW), "-scale-to-y", str(OH), pdf, out_png[:-4]])
     return out_png
 
 
@@ -297,17 +304,17 @@ def slide_clip(bg, pic, audio, out, idx):
         z = f"zoompan=z='if(eq(on,0),1.25,max(zoom-0.0009,1.0))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
     else:
         z = f"zoompan=z=1.2:x='(iw-iw/zoom)*on/{frames}':y='ih/2-(ih/zoom/2)'"
-    fc = (f"[1:v]scale=1500:1500,{z}:d={frames}:s={IMG}x{IMG}:fps=25,"
+    fc = (f"[1:v]scale={P(1500)}:{P(1500)},{z}:d={frames}:s={P(IMG)}x{P(IMG)}:fps=25,"
           f"format=yuva420p,fade=t=in:st=0:d=0.6:alpha=1[p];"
-          f"[0:v][p]overlay={W-IMG-50}:{(H-IMG)//2}:shortest=1,format=yuv420p,"
+          f"[0:v][p]overlay={P(W-IMG-50)}:{P((H-IMG)//2)}:shortest=1,format=yuv420p,"
           f"fade=t=in:st=0:d=0.3,fade=t=out:st={d-0.3:.2f}:d=0.3[v]")
     run(["ffmpeg", "-y", "-loop", "1", "-t", f"{d:.2f}", "-i", bg, "-i", pic, "-i", audio,
          "-filter_complex", fc, "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset", "veryfast",
-         "-crf", "27", "-r", "25", "-c:a", "aac", "-b:a", "128k", "-af", "apad", "-t", f"{d:.2f}", out])
+         "-crf", CRF, "-r", "25", "-c:a", "aac", "-b:a", "128k", "-af", "apad", "-t", f"{d:.2f}", out])
     return out
 
 
-def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None, shrink=True):
+def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None, shrink=False):
     wd = workdir or tempfile.mkdtemp(prefix="vid_")
     slides, title = script["slides"], script.get("title", "")
     clips = []
@@ -364,24 +371,25 @@ def make_story(ai, topic, n=12):
 
 
 ONESHOT_PARTS = {
-    "terms": """For the chapter "{topic}" ({level}) write PART 1 "संपूर्ण हिंदी अर्थ": the {n} most important terms.
-Each line you write is shown on screen AND read aloud one by one, so keep lines short, clear, exam-ready Hindi (Devanagari).
+    "terms": """For the chapter "{topic}" ({level}) write PART 1 "संपूर्ण हिंदी अर्थ": {n} important terms of this chapter{avoid}.
+Cover the whole chapter in syllabus order (basic words, diseases/processes/names, scientific words, organs, causes, examples).
+Each line is shown on screen AND read aloud like a teacher explaining slowly, in clear exam-ready Hindi (Devanagari).
 Return JSON {{"slides": [{{"en": "English term", "hi": "हिंदी अर्थ (1-3 words)",
-"points": [3-4 short Hindi sentences (max 14 words each): definition, cause/feature, example],
+"points": [4 items {{"text": "on-screen point, max 12 Hindi words", "say": "teacher-style spoken explanation of this point, 2 Hindi sentences"}}] (meaning, explanation, feature/cause, example),
 "remember": "one short याद रखें line, max 12 words (a fact or trick)",
 "image_prompt": "English: one clear object/illustration for this term, no text"}}]}}""",
-    "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs (PYQ-style, mix easy/medium/hard).
+    "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs{avoid} (PYQ-style, mix easy/medium/hard).
 Return JSON {{"slides": [{{"question": "<question in Hindi>", "options": ["4 short options in Hindi, no letters"],
 "answer_letter": "A|B|C|D", "explain": [2 short Hindi sentences explaining the answer (max 14 words each)],
 "remember": "one short याद रखें trick line, max 12 words",
 "image_prompt": "English: one clear object/illustration for this question, no text"}}]}}""",
-    "short": """For the chapter "{topic}" ({level}) write PART 3 "लघु उत्तरीय प्रश्न": {n} short-answer questions.
+    "short": """For the chapter "{topic}" ({level}) write PART 3 "लघु उत्तरीय प्रश्न": {n} short-answer questions{avoid}.
 Return JSON {{"slides": [{{"question": "<question in Hindi>",
-"points": [3-4 items {{"text": "on-screen point, max 12 Hindi words", "say": "spoken explanation of this point, 1-2 Hindi sentences"}}],
+"points": [4 items {{"text": "on-screen point, max 12 Hindi words", "say": "spoken explanation of this point, 2 Hindi sentences"}}],
 "remember": "one short याद रखें line, max 12 words", "image_prompt": "English diagram/object, no text"}}]}}""",
-    "long": """For the chapter "{topic}" ({level}) write PART 4 "दीर्घ उत्तरीय प्रश्न": {n} long-answer questions.
+    "long": """For the chapter "{topic}" ({level}) write PART 4 "दीर्घ उत्तरीय प्रश्न": {n} long-answer questions{avoid}.
 Return JSON {{"slides": [{{"question": "<question in Hindi>",
-"points": [5-6 items {{"text": "on-screen heading/point, max 12 Hindi words", "say": "spoken exam answer for this point, 2-3 Hindi sentences"}}] (cover भूमिका, मुख्य बिंदु, निष्कर्ष),
+"points": [7-8 items {{"text": "on-screen heading/point, max 12 Hindi words", "say": "spoken exam answer for this point, 3 Hindi sentences"}}] (cover भूमिका, मुख्य बिंदु, उदाहरण, निष्कर्ष),
 "remember": "one short याद रखें line, max 12 words", "image_prompt": "English diagram/object, no text"}}]}}""",
 }
 PART_TITLES = {"terms": "भाग 1 · संपूर्ण हिंदी अर्थ", "mcq": "भाग 2 · महत्वपूर्ण MCQ",
@@ -418,8 +426,37 @@ def _shape(k, s, qno):
     return s
 
 
-def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, progress=None):
-    sizes = sizes or {"terms": 8, "mcq": 15, "short": 4, "long": 2}
+BATCH = {"terms": 10, "mcq": 8, "short": 4, "long": 2}
+TARGET_MIN = int(os.environ.get("VIDEO_TARGET_MIN", "90"))   # one-shot वीडियो की लक्षित लंबाई (मिनट)
+
+
+def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None):
+    """एक भाग के n आइटम, छोटे टुकड़ों में और बिना दोहराव के।"""
+    part, tries = [], 0
+    while len(part) < n and tries < 2 * (n // BATCH[k]) + 3:
+        tries += 1
+        m = min(BATCH[k], n - len(part))
+        avoid = (" (do NOT repeat these, write new ones: " + "; ".join(done[-150:]) + ")") if done else ""
+        try:
+            d = json.loads(ai(ONESHOT_PARTS[k].format(topic=topic, level=level, n=m, avoid=avoid), as_json=True))
+        except Exception as e:
+            print("oneshot part error", k, e); continue
+        got = d.get("slides", d) if isinstance(d, dict) else d
+        if isinstance(got, dict): got = [got]
+        for s in [x for x in got if isinstance(x, dict)][:m]:
+            key = (s.get("en") or s.get("question") or s.get("heading") or "").strip()
+            if key and key.lower() in (x.lower() for x in done): continue
+            part.append(s); done.append(key)
+        if progress and n > BATCH[k]: progress(f"✍️ {PART_TITLES[k]}: {len(part)}/{total_hint or n}")
+    return part
+
+
+def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, progress=None, target_min=None):
+    """लगभग 1.5 घंटे का one-shot: पहले तय गिनती लिखो, फिर अनुमानित लंबाई देखकर
+    लक्ष्य (target_min, डिफ़ॉल्ट 90 मिनट) पूरा होने तक और हिंदी अर्थ / MCQ जोड़ते जाओ।"""
+    import academy
+    target_min = TARGET_MIN if target_min is None else target_min
+    sizes = sizes or {"terms": 100, "mcq": 25, "short": 8, "long": 4}
     meta = {}
     try:
         meta = json.loads(ai(f'For the exam chapter "{topic}" return JSON {{"series": "<subject in Hindi> सीरीज़ (e.g. जीव विज्ञान सीरीज़)", '
@@ -429,27 +466,46 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     chno = (m_.group(2) if m_ else None) or meta.get("chapter_no")
     clean = meta.get("title") or re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
     label = f"अध्याय {chno} : {clean}" if chno else clean
-    slides = [{"kind": "intro", "series": meta.get("series") or "सामान्य अध्ययन सीरीज़", "chapter_no": chno, "title": clean,
-               "heading": clean, "points": [], "parts": [PARTS_CH[k] for k in sizes if sizes[k]],
-               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {clean} का पूरा वन शॉट रिवीजन करेंगे। "
-                            "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। इस वीडियो में हम ये भाग पढ़ेंगे।",
-               "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}]
-    for k, n in sizes.items():
-        if not n: continue
+    keys = [k for k in sizes if sizes[k]]
+    intro = {"kind": "intro", "series": meta.get("series") or "सामान्य अध्ययन सीरीज़", "chapter_no": chno, "title": clean,
+             "heading": clean, "points": [], "parts": [PARTS_CH[k] for k in keys],
+             "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {clean} का पूरा वन शॉट रिवीजन करेंगे। "
+                          "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। इस वीडियो में हम ये भाग पढ़ेंगे।",
+             "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}
+    parts, done = {k: [] for k in keys}, {k: [] for k in keys}
+    for k in keys:
         if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
-        d = json.loads(ai(ONESHOT_PARTS[k].format(topic=topic, level=level, n=n), as_json=True))
-        part = d.get("slides", d) if isinstance(d, dict) else d
+        parts[k] = _gen_part(ai, k, sizes[k], topic, level, done[k], progress)
+
+    def est():
+        return 90 + sum(academy.est_seconds(_shape(k, s, i)) for k in keys for i, s in enumerate(parts[k], 1))
+
+    # लंबाई कम पड़े तो और सामग्री — बारी-बारी हिंदी अर्थ और MCQ (जो भाग चुने गए हों)
+    extra = [k for k in ("terms", "mcq") if k in keys] or keys
+    rounds, fails = 0, 0
+    while target_min and est() < target_min * 60 and rounds < 40 and fails < 6:
+        k = extra[rounds % len(extra)]; rounds += 1
+        if progress: progress(f"⏱️ अभी लगभग {est() / 60:.0f} मिनट — {target_min} मिनट के लिए और {PART_TITLES[k]} जोड़ रहा हूँ…")
+        more = _gen_part(ai, k, BATCH[k], topic, level, done[k])
+        if more: parts[k] += more
+        else: fails += 1
+
+    slides = [intro]
+    for k in keys:
         slides.append({"heading": PARTS_CH[k], "points": [], "kind": "section",
                        "narration": f"तो चलिए अब शुरू करते हैं {PARTS_CH[k].replace(':', '—')}।",
                        "image_prompt": f"{meta.get('en') or 'education'}, " + {"terms": "open book with glowing icons", "mcq": "quiz question mark and checklist",
                                                                                   "short": "student writing answers in notebook", "long": "detailed study notes and books"}[k]})
-        for qi, s in enumerate(part, 1):
+        for qi, s in enumerate(parts[k], 1):
             slides.append(_shape(k, s, qi))
     slides.append({"kind": "bullets", "part": "", "heading": "रिवीजन पूरा!", "points": ["PDF लिंक डिस्क्रिप्शन में", "कमेंट में अपना स्कोर बताइए", "लाइक · शेयर · सब्सक्राइब"],
                    "narration": f"तो दोस्तों, आज हमने {clean} का पूरा रिवीजन कर लिया। MCQ में आपके कितने सही हुए, कमेंट में ज़रूर बताइए। "
                                 "वीडियो अच्छा लगा हो तो लाइक, शेयर और चैनल को सब्सक्राइब कीजिए। धन्यवाद।",
                    "image_prompt": "happy Indian students celebrating success with books"})
-    return {"title": f"{clean} | One Shot Revision | MCQ & Important Questions", "chapter_label": label, "slides": slides}
+    est_min = round(est() / 60)
+    if progress: progress(f"📏 स्क्रिप्ट तैयार: लगभग {est_min} मिनट ({len(slides)} स्लाइड)")
+    return {"title": f"{clean} | One Shot Revision | MCQ & Important Questions", "chapter_label": label,
+            "slides": slides, "est_min": est_min}
 
 
 SECTION_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{W}px; height:{H}px;
@@ -463,7 +519,7 @@ def section_png(title, out_png):
     pdf = out_png[:-4] + ".pdf"
     HTML(string=f"<html><head><meta charset='utf-8'><style>{SECTION_CSS}</style></head><body>"
                 f"<div class='b'>Smart Exam Academy</div><h1>{html.escape(title)}</h1></body></html>").write_pdf(pdf)
-    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", str(H), pdf, out_png[:-4]])
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(OW), "-scale-to-y", str(OH), pdf, out_png[:-4]])
     return out_png
 
 
@@ -477,7 +533,7 @@ def caption_png(text, out_png):
     pdf = out_png[:-4] + ".pdf"
     HTML(string=f"<html><head><meta charset='utf-8'><style>{css}</style></head><body><div class='t'>{html.escape(text)}</div>"
                 f"<div class='b'>Smart Exam Academy</div></body></html>").write_pdf(pdf)
-    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", "120", pdf, out_png[:-4]])
+    run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(OW), "-scale-to-y", str(P(120)), pdf, out_png[:-4]])
     return out_png
 
 
@@ -486,11 +542,11 @@ def story_clip(pic, cap, audio, out, idx):
     d = duration(audio) + 0.6
     frames = int(d * 25)
     z = ("z='min(zoom+0.0006,1.18)'" if idx % 2 else "z='if(eq(on,0),1.18,max(zoom-0.0006,1.0))'")
-    fc = (f"[0:v]scale=2560:2560:force_original_aspect_ratio=increase,crop=2560:1440,"
-          f"zoompan={z}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps=25[bg];"
-          f"[bg][1:v]overlay=0:{H-120}:shortest=1,format=yuv420p,fade=t=in:st=0:d=0.5,fade=t=out:st={d-0.5:.2f}:d=0.5[v]")
+    fc = (f"[0:v]scale={2*OW}:{2*OW}:force_original_aspect_ratio=increase,crop={2*OW}:{2*OH},"
+          f"zoompan={z}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={OW}x{OH}:fps=25[bg];"
+          f"[bg][1:v]overlay=0:{OH-P(120)}:shortest=1,format=yuv420p,fade=t=in:st=0:d=0.5,fade=t=out:st={d-0.5:.2f}:d=0.5[v]")
     run(["ffmpeg", "-y", "-loop", "1", "-t", f"{d:.2f}", "-i", pic, "-loop", "1", "-t", f"{d:.2f}", "-i", cap, "-i", audio,
-         "-filter_complex", fc, "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+         "-filter_complex", fc, "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", CRF,
          "-r", "25", "-c:a", "aac", "-b:a", "128k", "-af", "apad", "-t", f"{d:.2f}", out])
     return out
 
@@ -498,61 +554,156 @@ def story_clip(pic, cap, audio, out, idx):
 def section_clip(png, audio, out):
     d = duration(audio) + 0.8
     run(["ffmpeg", "-y", "-loop", "1", "-t", f"{d:.2f}", "-i", png, "-i", audio, "-vf",
-         f"zoompan=z='min(zoom+0.0007,1.08)':d={int(d*25)}:s={W}x{H}:fps=25,format=yuv420p,fade=t=in:st=0:d=0.4",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-r", "25", "-c:a", "aac", "-b:a", "128k",
+         f"zoompan=z='min(zoom+0.0007,1.08)':d={int(d*25)}:s={OW}x{OH}:fps=25,format=yuv420p,fade=t=in:st=0:d=0.4",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", CRF, "-r", "25", "-c:a", "aac", "-b:a", "128k",
          "-af", "apad", "-t", f"{d:.2f}", out])
     return out
 
 
-def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=None, shrink=True):
-    """style: 'slides' (text left + animated picture right) or 'story' (full-screen picture + caption)."""
+TG_LIMIT = 48 * 1024 * 1024   # Telegram bot की 50 MB सीमा
+
+
+def _append_pcm(src, dur, fh, sr=44100):
+    """आवाज़ को ठीक dur सेकंड (सैंपल तक सटीक) का बनाकर एक लंबी raw फ़ाइल में जोड़ो।"""
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", src, "-ar", str(sr), "-ac", "1", "-f", "s16le", "-"],
+                       capture_output=True)
+    if p.returncode: raise RuntimeError(p.stderr.decode(errors="ignore")[-500:])
+    need = int(round(dur * sr)) * 2
+    data = p.stdout[:need]
+    fh.write(data + b"\x00" * (need - len(data)))
+
+
+def split_for_telegram(path, limit=TG_LIMIT):
+    """बड़ी फ़ाइल को Telegram लायक़ (हर भाग < 48 MB) हिस्सों में काटो, दोबारा encode किए बिना।"""
+    size = os.path.getsize(path)
+    if size <= limit: return [path]
+    n = int(size / (limit * 0.85)) + 1
+    seg = max(60, int(duration(path) / n))
+    base = path[:-4]
+    run(["ffmpeg", "-y", "-i", path, "-map", "0", "-c", "copy", "-f", "segment", "-segment_time", str(seg),
+         "-reset_timestamps", "1", "-movflags", "+faststart", f"{base}_part%02d.mp4"])
+    parts = sorted(f"{os.path.dirname(path)}/{f}" for f in os.listdir(os.path.dirname(path))
+                   if f.startswith(os.path.basename(base) + "_part") and f.endswith(".mp4"))
+    if any(os.path.getsize(p) > limit for p in parts) and seg > 60:   # कोई भाग फिर भी बड़ा → और छोटे टुकड़े
+        for p in parts: os.remove(p)
+        return split_for_telegram(path, int(limit * 0.8))
+    return parts
+
+
+TTS_WORKERS = int(os.environ.get("TTS_WORKERS", "3"))
+IMG_WORKERS = int(os.environ.get("IMG_WORKERS", "3"))
+CLIP_WORKERS = int(os.environ.get("CLIP_WORKERS", str(max(2, os.cpu_count() or 2))))
+
+
+def _pool(fn, items, workers, progress=None, label="", every=50):
+    """items को साथ-साथ चलाओ (ffmpeg/नेटवर्क वाले काम), क्रम बना रहे। एक बार फ़ेल हो तो दोबारा।"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    res, done = [None] * len(items), 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        futs = {ex.submit(fn, it): k for k, it in enumerate(items)}
+        for f in as_completed(futs):
+            k = futs[f]
+            try: res[k] = f.result()
+            except Exception as e:
+                print(label, "retry", k, e); res[k] = fn(items[k])
+            done += 1
+            if progress and label and (done % every == 0): progress(f"{label} {done}/{len(items)}")
+    return res
+
+
+def _academy_video(script, wd, voice, rate, progress, rawfh):
+    """चैनल-शैली वाला लंबा वीडियो, तेज़: आवाज़ें और तस्वीरें साथ-साथ, फिर हर कदम की क्लिप कई CPU पर।"""
+    import academy
+    slides, title = script["slides"], script.get("title", "")
+    chap = script.get("chapter_label", title.split("|")[0].strip())
+    for s in slides:
+        if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
+    steps = [academy.steps(s) for s in slides]
+    jobs = [(i, j, say) for i, st in enumerate(steps, 1) for j, (_, say, _) in enumerate(st)]
+    if progress: progress(f"🎙 {len(jobs)} आवाज़-टुकड़े बन रहे हैं (Arjun)…")
+    _pool(lambda x: tts(x[2], f"{wd}/a{x[0]}_{x[1]}.mp3", voice, rate), jobs, TTS_WORKERS, progress, "🎙 आवाज़", 100)
+
+    def pic(i):
+        s = slides[i - 1]
+        src = get_image(s.get("image_prompt", s.get("heading", "")) + ", single subject isolated on plain dark navy blue background, centered",
+                        f"{wd}/p{i}.jpg")
+        academy.ring_pic(src, f"{wd}/r{i}.png")
+    need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
+    if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")
+    _pool(pic, need, IMG_WORKERS, progress, "🖼 तस्वीर", 25)
+    for i, s in enumerate(slides, 1):
+        if s.get("reuse_pic") and i > 1: shutil.copy(f"{wd}/r{i-1}.png", f"{wd}/r{i}.png")
+
+    if progress: progress("🎨 स्लाइडें बना रहा हूँ…")
+    cjobs, t0 = [], 0.0
+    for i, (s, st) in enumerate(zip(slides, steps), 1):
+        prev = None
+        for j, (rv, say, pad) in enumerate(st):
+            aj = f"{wd}/a{i}_{j}.mp3"
+            dur = academy.frames_dur(duration(aj) + pad + 0.1)
+            cur = academy.render(s, chap, f"{wd}/s{i}_{j}.png", rv)
+            dl = academy.delta(prev, cur, f"{wd}/d{i}_{j}.png") if prev else None
+            cjobs.append((prev or cur, dl, f"{wd}/r{i}.png", aj, f"{wd}/c{i}_{j}.mp4", t0, dur, j == 0, j == len(st) - 1))
+            _append_pcm(aj, dur, rawfh)
+            t0 += dur
+            prev = cur
+    academy.ticker_assets(wd)                                  # साझा फ़ाइलें पहले, ताकि threads में टकराव न हो
+    if progress: progress(f"🎬 {len(cjobs)} क्लिप बन रही हैं ({academy.OW}x{academy.OH}, लगभग {t0 / 60:.0f} मिनट)…")
+    _pool(lambda c: academy.seg_clip(c[0], c[1], c[2], c[3], c[4], c[5], wd, c[6], first=c[7], last=c[8], with_audio=False),
+          cjobs, CLIP_WORKERS, progress, "🎬 क्लिप", 200)
+    for f in os.listdir(wd):                                  # जगह बचाओ
+        if re.match(r"^(a\d+_\d+\.mp3.*|s\d+_\d+\.png|d\d+_\d+\.png)$", f): os.remove(f"{wd}/{f}")
+    return [c[4] for c in cjobs], t0
+
+
+def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=None, shrink=False):
+    """style: 'slides' (channel-style text + ring picture) or 'story' (full-screen picture + caption).
+    वीडियो असली 1080p (VIDEO_RES) में। लंबे (1.5 घंटे) वीडियो के लिए: आवाज़ें/तस्वीरें/क्लिप साथ-साथ बनती हैं,
+    पूरी आवाज़ एक साथ सैंपल-सटीक जुड़ती है (sync नहीं बिगड़ता)।
+    script['video_full'] = पूरा वीडियो (Drive/YouTube के लिए), script['video_parts'] = shrink=True पर Telegram लायक़ भाग।"""
     wd = tempfile.mkdtemp(prefix="vid_")
     slides, title = script["slides"], script.get("title", "")
     clips, t0 = [], 0.0
     script.setdefault("part", "फटाफट रिवीज़न")
-    for i, s in enumerate(slides, 1):
-        if progress and (i == 1 or i % 5 == 0): progress(f"🎬 सीन {i}/{len(slides)} बन रहा है…")
-        if style != "story":
-            import academy
-            if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
-            chap = script.get("chapter_label", title.split("|")[0].strip())
-            if s.get("reuse_pic") and os.path.exists(f"{wd}/r{i-1}.png"):
-                shutil.copy(f"{wd}/r{i-1}.png", f"{wd}/r{i}.png")
-            else:
-                src = get_image(s.get("image_prompt", s.get("heading", "")) + ", single subject isolated on plain dark navy blue background, centered",
-                                f"{wd}/p{i}.jpg")
-                academy.ring_pic(src, f"{wd}/r{i}.png")
-            st = academy.steps(s)
-            prev = None
-            for j, (rv, say, pad) in enumerate(st):
-                aj = tts(say, f"{wd}/a{i}_{j}.mp3", voice, rate)
-                dur = duration(aj) + pad + 0.1
-                cur = academy.render(s, chap, f"{wd}/s{i}_{j}.png", rv)
-                dl = academy.delta(prev, cur, f"{wd}/d{i}_{j}.png") if prev else None
-                clips.append(academy.seg_clip(prev or cur, dl, f"{wd}/r{i}.png", aj, f"{wd}/c{i}_{j}.mp4", t0, wd, dur,
-                                              first=j == 0, last=j == len(st) - 1))
-                t0 += dur
-                prev = cur
-            continue
+    raw = f"{wd}/voice.raw"
+    rawfh = open(raw, "wb") if style != "story" else None
+    started = time.time()
+    if style != "story":
+        clips, t0 = _academy_video(script, wd, voice, rate, progress, rawfh)
+    for i, s in enumerate(slides if style == "story" else [], 1):
+        if progress and (i == 1 or i % 20 == 0):
+            progress(f"🎬 सीन {i}/{len(slides)} बन रहा है… ({(time.time() - started) / 60:.0f} मिनट लगे)")
         a = tts(s.get("narration", s.get("heading", "")), f"{wd}/a{i}.mp3", voice, rate)
         if s.get("kind") == "section":
             clips.append(section_clip(section_png(s["heading"], f"{wd}/s{i}.png"), a, f"{wd}/c{i}.mp4")); continue
         pic = f"{wd}/p{i-1}.jpg" if s.get("reuse_pic") and os.path.exists(f"{wd}/p{i-1}.jpg") else \
             get_image(s.get("image_prompt", s.get("heading", "")), f"{wd}/p{i}.jpg")
         if s.get("reuse_pic"): run(["cp", pic, f"{wd}/p{i}.jpg"]); pic = f"{wd}/p{i}.jpg"
-        if style == "story":
-            clips.append(story_clip(pic, caption_png(s.get("heading", ""), f"{wd}/cap{i}.png"), a, f"{wd}/c{i}.mp4", i))
-        else:
-            clips.append(slide_clip(slide_png(s, i, len(slides), title, f"{wd}/s{i}.png"), pic, a, f"{wd}/c{i}.mp4", i))
+        clips.append(story_clip(pic, caption_png(s.get("heading", ""), f"{wd}/cap{i}.png"), a, f"{wd}/c{i}.mp4", i))
     lst = f"{wd}/list.txt"
     open(lst, "w").write("".join(f"file '{c}'\n" for c in clips))
     out = f"{wd}/video.mp4"
-    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out])
-    if shrink and os.path.getsize(out) > 48 * 1024 * 1024:
+    if progress: progress(f"🧩 {len(clips)} टुकड़े जोड़ रहा हूँ… ({(time.time() - started) / 60:.0f} मिनट लगे)")
+    if rawfh:
+        rawfh.close()
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-f", "s16le", "-ar", "44100", "-ac", "1", "-i", raw,
+             "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-shortest",
+             "-movflags", "+faststart", out])
+        os.remove(raw)
+        for c in clips:
+            if os.path.exists(c): os.remove(c)
+    else:
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out])
+    script["video_full"] = out
+    script["video_minutes"] = round(duration(out) / 60, 1)
+    send = out
+    if shrink and os.path.getsize(out) > TG_LIMIT:
         small = f"{wd}/video_small.mp4"
         run(["ffmpeg", "-y", "-i", out, "-vf", "scale=854:480", "-c:v", "libx264", "-crf", "30", "-preset", "veryfast",
-             "-c:a", "aac", "-b:a", "96k", small])
-        out = small
+             "-tune", "stillimage", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", small])
+        send = small
+    script["video_parts"] = split_for_telegram(send) if shrink else [send]
+    out = script["video_parts"][0] if shrink else out
     full = "\n\n".join(f"[{i}] {s.get('heading') or s.get('question') or s.get('en','')}\n" +
                          " ".join(x[1] for x in __import__('academy').steps(s)) for i, s in enumerate(slides, 1))
     return out, full, wd

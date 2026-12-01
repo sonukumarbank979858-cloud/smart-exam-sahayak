@@ -3,7 +3,47 @@
 · प्रश्न-बॉक्स · गोल घेरे में तैरती तस्वीर · तारे जैसे बिंदु · नीचे चलती लाल पट्टी + पीला 'ऐप डाउनलोड करें' ब्लॉक।"""
 import math, os, random, re, subprocess
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
-from thumb import font
+from thumb import font as _font
+
+# ---- आउटपुट क्वालिटी: डिज़ाइन 1280x720 के हिसाब से है, पर हर चीज़ असली रिज़ॉल्यूशन पर बनती है (upscale नहीं) ----
+RES = int(os.environ.get("VIDEO_RES", "1080"))        # 720 / 1080 / 1440 / 2160(4K)
+S = RES / 720
+OW, OH = int(round(1280 * S)) // 2 * 2, int(round(720 * S)) // 2 * 2
+CRF = os.environ.get("VIDEO_CRF", "22")
+
+
+def font(size, *a, **k):
+    return _font(max(6, int(round(size * S))), *a, **k)
+
+
+def P(v):
+    """डिज़ाइन (720p) के माप को असली पिक्सेल में।"""
+    return int(round(v * S))
+
+
+class _SD:
+    """ImageDraw जैसा, पर 720p वाले निर्देशांक लेकर असली रिज़ॉल्यूशन पर बनाता है।"""
+    def __init__(self, img): self.d = ImageDraw.Draw(img)
+
+    @staticmethod
+    def _xy(xy):
+        xy = list(xy)
+        if xy and isinstance(xy[0], (tuple, list)): return [(x * S, y * S) for x, y in xy]
+        return [v * S for v in xy]
+
+    @staticmethod
+    def _k(k):
+        if "width" in k: k["width"] = max(1, P(k["width"]))
+        return k
+
+    def text(self, xy, t, **k): self.d.text((xy[0] * S, xy[1] * S), t, **k)
+    def textlength(self, t, font=None): return self.d.textlength(t, font=font) / S
+    def rounded_rectangle(self, xy, r, **k): self.d.rounded_rectangle(self._xy(xy), r * S, **self._k(k))
+    def ellipse(self, xy, **k): self.d.ellipse(self._xy(xy), **self._k(k))
+    def rectangle(self, xy, **k): self.d.rectangle(self._xy(xy), **self._k(k))
+    def line(self, xy, **k): self.d.line(self._xy(xy), **self._k(k))
+    def polygon(self, xy, **k): self.d.polygon(self._xy(xy), **self._k(k))
+    def arc(self, xy, a, b, **k): self.d.arc(self._xy(xy), a, b, **self._k(k))
 
 W, H = 1280, 720
 RING = (1010, 372, 215)            # centre x, y, radius
@@ -12,6 +52,9 @@ BAR_Y = 672
 TICKER = ["स्मार्ट एग्ज़ाम अकैडमी", "वीडियो अच्छा लगे तो लाइक, शेयर और सब्सक्राइब करें", "ऑनलाइन टेस्ट",
           "पूरी तैयारी एक ही ऐप में", "ऐप डाउनलोड करने का लिंक चैनल के डिस्क्रिप्शन में"]
 YEL, LBLUE, WHITE = "#ffd54f", "#6fd0ff", "#ffffff"
+FPS = 25
+MCQ_THINK = float(os.environ.get("MCQ_THINK", "1"))   # "तीन… दो… एक…" के बाद अतिरिक्त ठहराव (सेकंड)
+TTS_WPS = float(os.environ.get("TTS_WPS", "2.4"))     # Arjun आवाज़: लगभग इतने शब्द प्रति सेकंड (अनुमान के लिए)
 
 
 def run(cmd):
@@ -30,16 +73,17 @@ def wrap(d, text, f, width):
 
 
 def _bg():
-    img = Image.new("RGBA", (W, H))
-    d = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / H
-        d.line([(0, y), (W, y)], fill=(int(14 + 6 * t), int(32 + 14 * t), int(72 + 34 * t), 255))
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if "bg" in _strip: return _strip["bg"].copy()
+    img = Image.new("RGBA", (OW, OH))
+    rd = ImageDraw.Draw(img)
+    for y in range(OH):
+        t = y / OH
+        rd.line([(0, y), (OW, y)], fill=(int(14 + 6 * t), int(32 + 14 * t), int(72 + 34 * t), 255))
+    glow = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
     cx, cy, r = RING
-    ImageDraw.Draw(glow).ellipse((cx - r - 40, cy - r - 40, cx + r + 40, cy + r + 40), fill=(40, 90, 170, 90))
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(70)))
-    d = ImageDraw.Draw(img)
+    _SD(glow).ellipse((cx - r - 40, cy - r - 40, cx + r + 40, cy + r + 40), fill=(40, 90, 170, 90))
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(P(70))))
+    d = _SD(img)
     rnd = random.Random(7)
     for _ in range(46):            # floating dots
         x, y = rnd.randint(760, 1260), rnd.randint(70, 660)
@@ -50,11 +94,12 @@ def _bg():
     d.arc((cx - r, cy - r, cx + r, cy + r), 200, 520, fill=(90, 160, 220, 255), width=3)
     d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 250, 330, fill=(110, 180, 235, 230), width=3)
     d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 80, 150, fill=(110, 180, 235, 230), width=3)
-    return img
+    _strip["bg"] = img
+    return img.copy()
 
 
 def _chrome(img, chapter, part):
-    d = ImageDraw.Draw(img)
+    d = _SD(img)
     d.rounded_rectangle((20, 12, 1260, 62), 14, fill="#9b1b22", outline="#e8b923", width=2)
     d.text((40, 10), "स्मार्ट एग्ज़ाम अकैडमी", font=font(30, "hi", "Bold"), fill=YEL)
     f = font(25, "hi", "Bold")
@@ -148,7 +193,7 @@ def steps(slide):
         opts = slide.get("options") or []
         S.append(({"o": 0}, f"प्रश्न {slide.get('qno', '')}। {slide.get('question', '')}", 0.2))
         for i, o in enumerate(opts[:4]): S.append(({"o": i + 1}, f"{'ABCD'[i]} — {clean_opt(o)}", 0.1))
-        S.append(({"o": 4}, "सोचिए… आपका उत्तर क्या है? तीन… दो… एक…", 1.0))
+        S.append(({"o": 4}, "सोचिए… आपका उत्तर क्या है? तीन… दो… एक…", MCQ_THINK))   # सोचने का समय (चैनल शैली)
         L = slide.get("answer_letter", "")
         ai = "ABCD".find(L) if L else -1
         if ai >= 0 and ai < len(opts):
@@ -165,12 +210,23 @@ def steps(slide):
     return [x for x in S if x[1].strip()]
 
 
+def est_seconds(slide, wps=None):
+    """बिना आवाज़ बनाए स्लाइड की लगभग लंबाई (सेकंड) — 1.5 घंटे का लक्ष्य पूरा करने के लिए।"""
+    wps = wps or TTS_WPS
+    return sum(len(say.split()) / wps + pad + 0.45 for _, say, pad in steps(slide))
+
+
+def frames_dur(sec):
+    """लंबाई को पूरे फ़्रेम पर गोल करो — 1000+ टुकड़ों में भी आवाज़-वीडियो आगे-पीछे न हों।"""
+    return max(2, round(sec * FPS)) / FPS
+
+
 def render(slide, chapter, out, rv=None):
     rv = rv if rv is not None else {"n": 99, "o": 4, "ans": 1, "rem": 1}
     img = _bg()
     k = slide.get("kind", "bullets")
     _chrome(img, chapter, slide.get("part", "") if k not in ("intro", "outro", "section") else "")
-    d = ImageDraw.Draw(img)
+    d = _SD(img)
     n = rv.get("n", 99)
     rem_t = item(slide["remember"])[0] if slide.get("remember") else ""
     lim = _rem_box(d, rem_t, bool(rv.get("rem"))) - 8
@@ -261,7 +317,7 @@ def delta(prev, cur, out):
     a, b = Image.open(prev).convert("RGB"), Image.open(cur).convert("RGB")
     bb = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 18 else 0).getbbox()
     if not bb: return None
-    x0, y0, x1, y1 = max(0, bb[0] - 6), max(0, bb[1] - 6), min(W, bb[2] + 6), min(BAR_Y, bb[3] + 6)
+    x0, y0, x1, y1 = max(0, bb[0] - P(6)), max(0, bb[1] - P(6)), min(OW, bb[2] + P(6)), min(P(BAR_Y), bb[3] + P(6))
     b.crop((x0, y0, x1, y1)).save(out)
     return x0, y0, out
 
@@ -270,10 +326,11 @@ def ring_pic(src, out):
     """तस्वीर को गोल, किनारे धुंधले — घेरे के अंदर तैरती हुई।"""
     p = Image.open(src).convert("RGBA")
     s = min(p.size)
-    p = p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2)).resize((PIC, PIC))
-    m = Image.new("L", (PIC, PIC), 0)
-    ImageDraw.Draw(m).ellipse((18, 18, PIC - 18, PIC - 18), fill=255)
-    p.putalpha(m.filter(ImageFilter.GaussianBlur(14)))
+    q = P(PIC)
+    p = p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2)).resize((q, q), Image.LANCZOS)
+    m = Image.new("L", (q, q), 0)
+    ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
+    p.putalpha(m.filter(ImageFilter.GaussianBlur(P(14))))
     p.save(out)
     return out
 
@@ -286,20 +343,22 @@ def ticker_assets(wd):
     f = font(28, "hi", "Bold")
     txt = "   •   ".join(TICKER) + "   •   "
     tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-    L = int(tmp.textlength(txt, font=f))
-    s = Image.new("RGBA", (L * 2 + 10, H - BAR_Y), (0, 0, 0, 0))
+    L = int(tmp.textlength(txt, font=f))            # असली पिक्सेल
+    bh = OH - P(BAR_Y)
+    s = Image.new("RGBA", (L * 2 + 10, bh), (0, 0, 0, 0))
     d = ImageDraw.Draw(s)
-    d.text((0, 2), txt, font=f, fill=WHITE); d.text((L, 2), txt, font=f, fill=WHITE)
+    d.text((0, P(2)), txt, font=f, fill=WHITE); d.text((L, P(2)), txt, font=f, fill=WHITE)
     sp = f"{wd}/ticker.png"; s.save(sp)
-    b = Image.new("RGBA", (262, H - BAR_Y), (0, 0, 0, 0))
-    d = ImageDraw.Draw(b)
+    b = Image.new("RGBA", (P(262), bh), (0, 0, 0, 0))
+    d = _SD(b)
     d.polygon([(0, 0), (238, 0), (262, H - BAR_Y), (0, H - BAR_Y)], fill="#ffcf3f")
     lp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png")
     if os.path.exists(lp):        # चैनल का असली लोगो, गोल
-        lg = Image.open(lp).convert("RGBA").resize((42, 42), Image.LANCZOS)
-        m = Image.new("L", (42, 42), 0); ImageDraw.Draw(m).ellipse((0, 0, 41, 41), fill=255)
+        q = P(42)
+        lg = Image.open(lp).convert("RGBA").resize((q, q), Image.LANCZOS)
+        m = Image.new("L", (q, q), 0); ImageDraw.Draw(m).ellipse((0, 0, q - 1, q - 1), fill=255)
         d.ellipse((5, 2, 49, 46), fill="#1e5bb8")
-        b.paste(lg, (6, 3), m)
+        b.paste(lg, (P(6), P(3)), m)
     else:
         d.ellipse((6, 3, 48, 45), fill=WHITE, outline="#1e5bb8", width=3)
         d.text((18, 2), "S", font=font(30, "en"), fill="#1e5bb8")
@@ -310,11 +369,13 @@ def ticker_assets(wd):
     return _strip[wd]
 
 
-def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False):
-    """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तैरती तस्वीर + चलती पट्टी + आवाज़।"""
+def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False, with_audio=True):
+    """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तैरती तस्वीर + चलती पट्टी + आवाज़।
+    with_audio=False: सिर्फ़ वीडियो (लंबे वीडियो में आवाज़ अंत में एक साथ जुड़ती है, ताकि sync न बिगड़े)।"""
     sp, bp, L = ticker_assets(wd)
     cx, cy, _ = RING
-    px, py = cx - PIC // 2, cy - PIC // 2
+    px, py = P(cx - PIC // 2), P(cy - PIC // 2)
+    by, tx, sp_ = P(BAR_Y), P(262), 110 * S
     ins = ["-loop", "1", "-t", f"{dur:.2f}", "-i", base, "-loop", "1", "-t", f"{dur:.2f}", "-i", pic_png,
            "-loop", "1", "-t", f"{dur:.2f}", "-i", sp, "-loop", "1", "-t", f"{dur:.2f}", "-i", bp, "-i", audio]
     fc = ""
@@ -323,17 +384,19 @@ def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False
         x, y, cp = dl
         ins += ["-loop", "1", "-t", f"{dur:.2f}", "-i", cp]
         fc += (f"[5:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[d];"
-               f"{cur}[d]overlay=x={x}:y='{y}+max(0,14-35*t)':eval=frame[s0];")
+               f"{cur}[d]overlay=x={x}:y='{y}+max(0,{14 * S:.1f}-{35 * S:.1f}*t)':eval=frame[s0];")
         cur = "[s0]"
     fc += f"[1:v]format=rgba{',fade=t=in:st=0:d=0.5:alpha=1' if first else ''}[p];"
-    fc += f"{cur}[p]overlay=x={px}:y='{py}+7*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
-    fc += f"[a][2:v]overlay=x='262-mod(({t0:.2f}+t)*110,{L})':y={BAR_Y}[b];"
+    fc += f"{cur}[p]overlay=x={px}:y='{py}+{7 * S:.1f}*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
+    fc += f"[a][2:v]overlay=x='{tx}-mod(({t0:.2f}+t)*{sp_:.1f},{L})':y={by}[b];"
     fades = ",fade=t=in:st=0:d=0.3" if first else ""
     if last: fades += f",fade=t=out:st={max(0, dur - 0.3):.2f}:d=0.3"
-    fc += f"[b][3:v]overlay=0:{BAR_Y},format=yuv420p{fades}[v]"
-    run(["ffmpeg", "-y", *ins, "-filter_complex", fc, "-map", "[v]", "-map", "4:a", "-c:v", "libx264",
-         "-preset", "veryfast", "-crf", "26", "-r", "25", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
-         "-ac", "1", "-af", "apad", "-t", f"{dur:.2f}", out])
+    fc += f"[b][3:v]overlay=0:{by},format=yuv420p{fades}[v]"
+    aud = (["-map", "4:a", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "1", "-af", "apad"]
+           if with_audio else ["-an"])
+    run(["ffmpeg", "-y", *ins, "-filter_complex", fc, "-map", "[v]", "-c:v", "libx264",
+         "-preset", "veryfast", "-tune", "stillimage", "-crf", CRF, "-r", str(FPS), *aud,
+         "-t", f"{dur:.3f}", out])
     return out
 
 
@@ -341,13 +404,14 @@ def clip(bg, pic_png, audio, out, t0, wd, dur):
     """bg + तैरती गोल तस्वीर + चलती पट्टी (पिछली स्लाइड से लगातार) + आवाज़।"""
     sp, bp, L = ticker_assets(wd)
     cx, cy, _ = RING
-    px, py = cx - PIC // 2, cy - PIC // 2
+    px, py = P(cx - PIC // 2), P(cy - PIC // 2)
+    by = P(BAR_Y)
     fc = (f"[1:v]format=rgba,fade=t=in:st=0:d=0.5:alpha=1[p];"
-          f"[0:v][p]overlay=x={px}:y='{py}+7*sin(2*PI*t/4)':shortest=1[a];"
-          f"[a][2:v]overlay=x='262-mod(({t0:.2f}+t)*110,{L})':y={BAR_Y}[b];"
-          f"[b][3:v]overlay=0:{BAR_Y},format=yuv420p,fade=t=in:st=0:d=0.25[v]")
+          f"[0:v][p]overlay=x={px}:y='{py}+{7 * S:.1f}*sin(2*PI*t/4)':shortest=1[a];"
+          f"[a][2:v]overlay=x='{P(262)}-mod(({t0:.2f}+t)*{110 * S:.1f},{L})':y={by}[b];"
+          f"[b][3:v]overlay=0:{by},format=yuv420p,fade=t=in:st=0:d=0.25[v]")
     run(["ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", bg, "-loop", "1", "-t", f"{dur:.2f}", "-i", pic_png,
          "-loop", "1", "-t", f"{dur:.2f}", "-i", sp, "-loop", "1", "-t", f"{dur:.2f}", "-i", bp, "-i", audio,
-         "-filter_complex", fc, "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+         "-filter_complex", fc, "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", CRF,
          "-r", "25", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-af", "apad", "-t", f"{dur:.2f}", out])
     return out
