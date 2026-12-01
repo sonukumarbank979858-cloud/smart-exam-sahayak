@@ -100,7 +100,32 @@ def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
         lst = out + ".txt"
         open(lst, "w").write("".join(f"file '{p}'\n" for p in pieces))
         run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+    if POLISH:
+        try: polish(out)
+        except Exception as e: print("polish skipped:", e)
     return out
+
+
+POLISH = os.environ.get("AUDIO_POLISH", "1") != "0"
+
+
+def polish(path):
+    """हर आवाज़ की अपने-आप एडिटिंग (स्टूडियो जैसी): लंबी चुप्पी छोटी, गूँज/हम्म हटाना,
+    हल्की गर्माहट (bass), साफ़ उच्चारण (presence), compressor से बराबर आवाज़, YouTube वाली loudness।"""
+    tmp = path + ".pol.mp3"
+    af = ",".join([
+        "highpass=f=70",
+        "silenceremove=stop_periods=-1:stop_duration=0.45:stop_threshold=-45dB",  # 0.45s से लंबी चुप्पी काटो
+        "equalizer=f=120:t=q:w=1:g=2",      # गर्माहट
+        "equalizer=f=3500:t=q:w=1.2:g=2",   # साफ़ आवाज़
+        "equalizer=f=7500:t=q:w=2:g=-2",    # 'स' की तीखापन कम
+        "acompressor=threshold=-20dB:ratio=3:attack=10:release=150:makeup=2",
+        "loudnorm=I=-16:TP=-1.5:LRA=9",
+        "apad=pad_dur=0.25",                # वाक्य के बाद हल्का ठहराव
+    ])
+    run(["ffmpeg", "-y", "-i", path, "-af", af, "-ar", "44100", "-b:a", "160k", tmp])
+    if os.path.getsize(tmp) > 1000: os.replace(tmp, path)
+    return path
 
 
 def edit_audio(src, out, speed=1.0, volume=1.0, trim=None, denoise=False, music=None, music_vol=0.12):

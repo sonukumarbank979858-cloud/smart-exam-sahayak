@@ -21,7 +21,7 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /audio [arjun|madhur|swara|ananya|aarav|kunal|rehaan|aarti|kavya] टेक्स्ट → MP3 (डिफ़ॉल्ट Arjun)\n"
         "• किसी ऑडियो पर reply करके: /edit speed 1.1 volume 1.5 trim 5-60 clean\n"
         "• /script टॉपिक → वीडियो स्क्रिप्ट\n"
-        "• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
+        "• /video (अकेला) → मैं शीर्षक पूछूँगा, फिर पूरा वीडियो खुद बनाऊँगा\n• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
         "  या /video के बाद नई लाइन में अपनी पूरी स्क्रिप्ट\n"
         "• /drive (किसी फ़ाइल/वीडियो पर reply करके) → Google Drive पर डालकर लिंक\n"
         "• /story टॉपिक | सीन — कहानी/डॉक्यूमेंट्री वीडियो (अशोक वाले वीडियो जैसा)\n"
@@ -158,6 +158,18 @@ def daily_tick():
     try: produce(OWNER, kind, topic)
     except Exception as e: traceback.print_exc(); send(OWNER, f"⚠️ आज का वीडियो नहीं बना: {e}")
 
+def video_wizard(chat):
+    """पहले शीर्षक पूछो, फिर प्रकार — उसके बाद स्क्रिप्ट, Arjun आवाज़, एडिटिंग, वीडियो, थंबनेल, YouTube विवरण सब खुद।"""
+    io = IO(chat)
+    title, _ = io.ask("🎬 वीडियो का शीर्षक / टॉपिक लिखिए (जैसे: ध्वनि अध्याय, कलिंग युद्ध और अशोक)")
+    title = title.strip()
+    if not title or title.startswith("(यूज़र ने"): return send(chat, "ठीक है, वीडियो रोक दिया।")
+    kind, _ = io.ask("किस तरह का वीडियो?\n1 = वन-शॉट (हिंदी अर्थ + MCQ + लघु + दीर्घ)\n2 = कहानी/डॉक्यूमेंट्री\n3 = छोटा रिवीज़न\n(कुछ न लिखें तो 1)", wait=300)
+    k = {"2": "story", "3": "slides"}.get(kind.strip()[:1], "oneshot")
+    send(chat, f"✅ शुरू: '{title}' — {'कहानी' if k=='story' else 'रिवीज़न' if k=='slides' else 'वन-शॉट'}। स्क्रिप्ट से लेकर आवाज़ की एडिटिंग और वीडियो तक सब मैं कर दूँगा।")
+    return produce(chat, k, title)
+
+
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
     if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help)\b", text, re.I):
@@ -226,9 +238,10 @@ def handle(msg):
         sc = media.make_script(gemini, topic)
         return send(chat, sc.get("title", "") + "\n\n" + "\n\n".join(
             f"[{i}] {s['heading']}\n{s['narration']}" for i, s in enumerate(sc["slides"], 1)))
+    if text.startswith("/video") and not text[6:].strip() or re.match(r"^(video|वीडियो)\s*(banao|banaiye|बनाओ|बनाइए|बनाना है)?\s*$", text, re.I):
+        return video_wizard(chat)
     if text.startswith("/video"):
         body = text[6:].strip()
-        if not body: return send(chat, "ऐसे लिखिए: /video ध्वनि अध्याय | 8")
         if "\n" in body and len(body) > 200:
             send(chat, "✍️ आपकी स्क्रिप्ट को स्लाइड में बाँट रहा हूँ…")
             sc = media.script_from_text(gemini, body)
