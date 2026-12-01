@@ -1,6 +1,6 @@
 """Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions)."""
 import json, os, time, html, traceback, requests
-import media
+import media, gdrive
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -24,6 +24,7 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ।\n\n"
         "• /script टॉपिक → वीडियो स्क्रिप्ट\n"
         "• /video टॉपिक | स्लाइड संख्या → Arjun आवाज़ + स्लाइड + दाईं ओर चलती तस्वीर वाला पूरा वीडियो\n"
         "  या /video के बाद नई लाइन में अपनी पूरी स्क्रिप्ट\n"
+        "• /drive (किसी फ़ाइल/वीडियो पर reply करके) → Google Drive पर डालकर लिंक\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -51,7 +52,18 @@ def _openai_style(url, key, model, prompt, as_json):
         out = out.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
     return out
 
-def send_file(chat, path, method, field, caption=""):
+def send_file(chat, path, method, field, caption="", always_drive=False):
+    """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent."""
+    big = os.path.getsize(path) > 48 * 1024 * 1024
+    if gdrive.enabled() and (big or always_drive):
+        send(chat, "☁️ Google Drive पर अपलोड कर रहा हूँ…")
+        try:
+            fid, view, dl = gdrive.upload(path, mime="video/mp4" if path.endswith(".mp4") else "application/octet-stream")
+            send(chat, f"{caption}\n📁 Google Drive: {view}\n⬇️ डाउनलोड: {dl}")
+            if big: return
+        except Exception as e:
+            send(chat, f"⚠️ Drive अपलोड नहीं हुआ: {e}")
+            if big: return
     with open(path, "rb") as f:
         r = tg(method, data={"chat_id": chat, "caption": caption[:1000]}, files={field: (os.path.basename(path), f)})
     if not r.get("ok"):
@@ -135,6 +147,14 @@ def handle(msg):
         src = download(fobj["file_id"], "/tmp/src_audio")
         out = media.edit_audio(src, f"/tmp/edited_{int(time.time())}.mp3", **media.parse_edit_args(text))
         return send_file(chat, out, "sendAudio", "audio", "✂️ एडिट किया हुआ ऑडियो")
+    if text.startswith("/drive"):
+        rep = msg.get("reply_to_message") or {}
+        fobj = rep.get("video") or rep.get("document") or rep.get("audio") or rep.get("voice")
+        if not fobj: return send(chat, "किसी फ़ाइल/वीडियो पर reply करके /drive लिखिए।")
+        if not gdrive.enabled(): return send(chat, "Drive अभी जुड़ा नहीं है।")
+        src = download(fobj["file_id"], "/tmp/" + (fobj.get("file_name") or f"file_{int(time.time())}"))
+        fid, view, dl = gdrive.upload(src, mime=fobj.get("mime_type", "application/octet-stream"))
+        return send(chat, f"📁 {view}\n⬇️ {dl}")
     if text.startswith("/script"):
         topic = text[7:].strip()
         if not topic: return send(chat, "ऐसे लिखिए: /script ध्वनि अध्याय one shot")
@@ -153,8 +173,8 @@ def handle(msg):
             n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 8
             send(chat, f"✍️ '{parts[0]}' पर {min(n,20)} स्लाइड की स्क्रिप्ट बना रहा हूँ…")
             sc = media.make_script(gemini, parts[0], min(n, 20))
-        path, full = media.make_video(sc, progress=lambda t: send(chat, t))
-        send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000])
+        path, full = media.make_video(sc, progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
+        send_file(chat, path, "sendVideo", "video", f"🎬 {sc.get('title','')}"[:1000], always_drive=True)
         return send(chat, "📜 स्क्रिप्ट:\n\n" + full)
     if text.startswith("/mcq"):
         parts = [p.strip() for p in text[4:].split("|")]

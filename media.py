@@ -209,7 +209,7 @@ def slide_clip(bg, pic, audio, out, idx):
     return out
 
 
-def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None):
+def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None, shrink=True):
     wd = workdir or tempfile.mkdtemp(prefix="vid_")
     slides, title = script["slides"], script.get("title", "")
     clips = []
@@ -224,7 +224,7 @@ def make_video(script, voice="arjun", rate="+0%", progress=None, workdir=None):
     out = f"{wd}/video.mp4"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out])
     # Telegram bot upload limit is 50 MB
-    if os.path.getsize(out) > 48 * 1024 * 1024:
+    if shrink and os.path.getsize(out) > 48 * 1024 * 1024:
         small = f"{wd}/video_small.mp4"
         run(["ffmpeg", "-y", "-i", out, "-vf", "scale=854:480", "-c:v", "libx264", "-crf", "30",
              "-preset", "veryfast", "-c:a", "aac", "-b:a", "96k", small])
