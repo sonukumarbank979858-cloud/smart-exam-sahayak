@@ -365,21 +365,24 @@ def make_story(ai, topic, n=12):
 
 ONESHOT_PARTS = {
     "terms": """For the chapter "{topic}" ({level}) write PART 1 "संपूर्ण हिंदी अर्थ": the {n} most important terms.
-Teaching pattern for each: English term → "यानी" Hindi meaning → simple definition → 1-2 examples → one "याद रखें" line.
-Return JSON {{"slides": [{{"en": "English term", "hi": "हिंदी अर्थ (1-3 words)", "heading": "Term (हिंदी अर्थ)", "points": [definition short, example, "याद रखें: …"],
-"narration": 70-110 spoken Hindi words following the pattern, "image_prompt": English educational diagram/illustration, no text}}]}}""",
-    "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs (PYQ-style, syllabus based, mix easy/medium/hard).
-Return JSON {{"slides": [{{"question": "<question in Hindi>", "options": ["…", "…", "…", "…"], "answer_letter": "A|B|C|D",
-"explain": [2 short Hindi facts explaining the answer], "heading": "प्रश्न: <question>", "points": ["(A) …", "(B) …", "(C) …", "(D) …"],
-"answer": "(X) …", "narration": "read the question and all 4 options, then 'सोचिए… आपका उत्तर क्या है?' then 'सही उत्तर है … क्योंकि …' (60-100 Hindi words)",
-"image_prompt": English illustration for the question, no text}}]}}""",
+Each line you write is shown on screen AND read aloud one by one, so keep lines short, clear, exam-ready Hindi (Devanagari).
+Return JSON {{"slides": [{{"en": "English term", "hi": "हिंदी अर्थ (1-3 words)",
+"points": [3-4 short Hindi sentences (max 14 words each): definition, cause/feature, example],
+"remember": "one short याद रखें line, max 12 words (a fact or trick)",
+"image_prompt": "English: one clear object/illustration for this term, no text"}}]}}""",
+    "mcq": """For the chapter "{topic}" ({level}) write PART 2: {n} important exam MCQs (PYQ-style, mix easy/medium/hard).
+Return JSON {{"slides": [{{"question": "<question in Hindi>", "options": ["4 short options in Hindi, no letters"],
+"answer_letter": "A|B|C|D", "explain": [2 short Hindi sentences explaining the answer (max 14 words each)],
+"remember": "one short याद रखें trick line, max 12 words",
+"image_prompt": "English: one clear object/illustration for this question, no text"}}]}}""",
     "short": """For the chapter "{topic}" ({level}) write PART 3 "लघु उत्तरीय प्रश्न": {n} short-answer questions.
-Return JSON {{"slides": [{{"heading": "<question in Hindi>", "points": [3-4 short answer points],
-"narration": "प्रश्न पढ़ें, फिर 'उत्तर —' and a 60-90 word exam-ready answer", "image_prompt": English diagram, no text}}]}}""",
+Return JSON {{"slides": [{{"question": "<question in Hindi>",
+"points": [3-4 items {{"text": "on-screen point, max 12 Hindi words", "say": "spoken explanation of this point, 1-2 Hindi sentences"}}],
+"remember": "one short याद रखें line, max 12 words", "image_prompt": "English diagram/object, no text"}}]}}""",
     "long": """For the chapter "{topic}" ({level}) write PART 4 "दीर्घ उत्तरीय प्रश्न": {n} long-answer questions.
-Return JSON {{"slides": [{{"heading": "<question in Hindi>", "points": [4 key headings of the answer],
-"narration": "प्रश्न पढ़ें, फिर 'उत्तर —' with a 160-220 word structured exam answer (भूमिका, मुख्य बिंदु, निष्कर्ष)",
-"image_prompt": English diagram, no text}}]}}""",
+Return JSON {{"slides": [{{"question": "<question in Hindi>",
+"points": [5-6 items {{"text": "on-screen heading/point, max 12 Hindi words", "say": "spoken exam answer for this point, 2-3 Hindi sentences"}}] (cover भूमिका, मुख्य बिंदु, निष्कर्ष),
+"remember": "one short याद रखें line, max 12 words", "image_prompt": "English diagram/object, no text"}}]}}""",
 }
 PART_TITLES = {"terms": "भाग 1 · संपूर्ण हिंदी अर्थ", "mcq": "भाग 2 · महत्वपूर्ण MCQ",
                "short": "भाग 3 · लघु उत्तरीय प्रश्न", "long": "भाग 4 · दीर्घ उत्तरीय प्रश्न"}
@@ -399,7 +402,7 @@ def _shape(k, s, qno):
             if m: s["en"], s["hi"] = m.group(1), m.group(2)
             else: s["hi"] = s.get("heading", "")
     elif k == "mcq":
-        s["kind"] = "mcq_q"; s["qno"] = qno
+        s["kind"] = "mcq"; s["qno"] = qno
         s["question"] = s.get("question") or re.sub(r"^\s*प्रश्न\s*[:：]\s*", "", s.get("heading", ""))
         s["options"] = s.get("options") or s.get("points", [])[:4]
         L = (s.get("answer_letter") or "").strip().upper()[:1]
@@ -409,6 +412,7 @@ def _shape(k, s, qno):
         if not s.get("explain"):
             why = s.get("narration", "").split("क्योंकि", 1)
             s["explain"] = [("क्योंकि" + why[1]).strip()[:160]] if len(why) > 1 else []
+        s["options"] = [re.sub(r"^\(?[A-Da-d]\)?[\.\):]?\s*", "", str(o)) for o in s["options"]]
     else:
         s["kind"] = "qa"; s["question"] = s.get("question") or s.get("heading", "")
     return s
@@ -426,10 +430,9 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     clean = meta.get("title") or re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
     label = f"अध्याय {chno} : {clean}" if chno else clean
     slides = [{"kind": "intro", "series": meta.get("series") or "सामान्य अध्ययन सीरीज़", "chapter_no": chno, "title": clean,
-               "heading": clean, "points": [],
-               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {clean} का पूरा वन शॉट रिवीजन करेंगे — "
-                            "पहले सभी ज़रूरी शब्दों का हिंदी अर्थ, फिर महत्वपूर्ण MCQ, और अंत में लघु और दीर्घ उत्तरीय प्रश्न। "
-                            "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। तो चलिए शुरू करते हैं।",
+               "heading": clean, "points": [], "parts": [PARTS_CH[k] for k in sizes if sizes[k]],
+               "narration": f"नमस्कार दोस्तों, स्मार्ट एग्ज़ाम एकेडमी में आपका स्वागत है। आज हम {clean} का पूरा वन शॉट रिवीजन करेंगे। "
+                            "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। इस वीडियो में हम ये भाग पढ़ेंगे।",
                "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}]
     for k, n in sizes.items():
         if not n: continue
@@ -441,15 +444,7 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
                        "image_prompt": f"{meta.get('en') or 'education'}, " + {"terms": "open book with glowing icons", "mcq": "quiz question mark and checklist",
                                                                                   "short": "student writing answers in notebook", "long": "detailed study notes and books"}[k]})
         for qi, s in enumerate(part, 1):
-            s = _shape(k, s, qi)
-            nar = s.get("narration", "")
-            if k == "mcq" and "सही उत्तर" in nar:
-                q, a = nar.split("सही उत्तर", 1)
-                slides.append({**s, "narration": q + " … तीन, दो, एक…"})
-                slides.append({**s, "kind": "mcq_a", "narration": "सही उत्तर" + a, "reuse_pic": True})
-                continue
-            if k == "mcq": s["kind"] = "mcq_a"
-            slides.append(s)
+            slides.append(_shape(k, s, qi))
     slides.append({"kind": "bullets", "part": "", "heading": "रिवीजन पूरा!", "points": ["PDF लिंक डिस्क्रिप्शन में", "कमेंट में अपना स्कोर बताइए", "लाइक · शेयर · सब्सक्राइब"],
                    "narration": f"तो दोस्तों, आज हमने {clean} का पूरा रिवीजन कर लिया। MCQ में आपके कितने सही हुए, कमेंट में ज़रूर बताइए। "
                                 "वीडियो अच्छा लगा हो तो लाइक, शेयर और चैनल को सब्सक्राइब कीजिए। धन्यवाद।",
@@ -517,22 +512,29 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
     script.setdefault("part", "फटाफट रिवीज़न")
     for i, s in enumerate(slides, 1):
         if progress and (i == 1 or i % 5 == 0): progress(f"🎬 सीन {i}/{len(slides)} बन रहा है…")
-        a = tts(s["narration"], f"{wd}/a{i}.mp3", voice, rate)
         if style != "story":
             import academy
-            dur = duration(a) + 0.6
+            if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
+            chap = script.get("chapter_label", title.split("|")[0].strip())
             if s.get("reuse_pic") and os.path.exists(f"{wd}/r{i-1}.png"):
-                rp = f"{wd}/r{i-1}.png"
+                shutil.copy(f"{wd}/r{i-1}.png", f"{wd}/r{i}.png")
             else:
                 src = get_image(s.get("image_prompt", s.get("heading", "")) + ", single subject isolated on plain dark navy blue background, centered",
                                 f"{wd}/p{i}.jpg")
-                rp = academy.ring_pic(src, f"{wd}/r{i}.png")
-            if rp != f"{wd}/r{i}.png": shutil.copy(rp, f"{wd}/r{i}.png")
-            if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
-            bg = academy.render(s, script.get("chapter_label", title.split("|")[0].strip()), f"{wd}/s{i}.png")
-            clips.append(academy.clip(bg, f"{wd}/r{i}.png", a, f"{wd}/c{i}.mp4", t0, wd, dur))
-            t0 += dur
+                academy.ring_pic(src, f"{wd}/r{i}.png")
+            st = academy.steps(s)
+            prev = None
+            for j, (rv, say, pad) in enumerate(st):
+                aj = tts(say, f"{wd}/a{i}_{j}.mp3", voice, rate)
+                dur = duration(aj) + pad + 0.1
+                cur = academy.render(s, chap, f"{wd}/s{i}_{j}.png", rv)
+                dl = academy.delta(prev, cur, f"{wd}/d{i}_{j}.png") if prev else None
+                clips.append(academy.seg_clip(prev or cur, dl, f"{wd}/r{i}.png", aj, f"{wd}/c{i}_{j}.mp4", t0, wd, dur,
+                                              first=j == 0, last=j == len(st) - 1))
+                t0 += dur
+                prev = cur
             continue
+        a = tts(s.get("narration", s.get("heading", "")), f"{wd}/a{i}.mp3", voice, rate)
         if s.get("kind") == "section":
             clips.append(section_clip(section_png(s["heading"], f"{wd}/s{i}.png"), a, f"{wd}/c{i}.mp4")); continue
         pic = f"{wd}/p{i-1}.jpg" if s.get("reuse_pic") and os.path.exists(f"{wd}/p{i-1}.jpg") else \
@@ -551,7 +553,8 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
         run(["ffmpeg", "-y", "-i", out, "-vf", "scale=854:480", "-c:v", "libx264", "-crf", "30", "-preset", "veryfast",
              "-c:a", "aac", "-b:a", "96k", small])
         out = small
-    full = "\n\n".join(f"[{i}] {s.get('heading','')}\n{s['narration']}" for i, s in enumerate(slides, 1))
+    full = "\n\n".join(f"[{i}] {s.get('heading') or s.get('question') or s.get('en','')}\n" +
+                         " ".join(x[1] for x in __import__('academy').steps(s)) for i, s in enumerate(slides, 1))
     return out, full, wd
 
 

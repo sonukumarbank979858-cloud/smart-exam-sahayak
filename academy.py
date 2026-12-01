@@ -2,7 +2,7 @@
 लाल ऊपरी पट्टी (सुनहरी किनारी) · पीला 'भाग' बटन · 'English = हिंदी' शीर्षक · MCQ के 4 डिब्बे (सही = हरा ✓)
 · प्रश्न-बॉक्स · गोल घेरे में तैरती तस्वीर · तारे जैसे बिंदु · नीचे चलती लाल पट्टी + पीला 'ऐप डाउनलोड करें' ब्लॉक।"""
 import math, os, random, re, subprocess
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from thumb import font
 
 W, H = 1280, 720
@@ -90,18 +90,103 @@ def _letter(d, cx, cy, ch, fill, tc):
     d.text((cx - d.textlength(ch, font=f) / 2, cy - 17), ch, font=f, fill=tc)
 
 
-def render(slide, chapter, out):
+def item(x):
+    """(स्क्रीन पर लिखा, बोला जाने वाला)"""
+    if isinstance(x, dict): return str(x.get("text", "")), str(x.get("say") or x.get("text", ""))
+    return str(x), str(x)
+
+
+def clean_opt(o):
+    return re.sub(r"^\(?[A-Da-d]\)?[\.\):]?\s*", "", item(o)[0])
+
+
+def _rem_box(d, rem, show):
+    """नारंगी 'याद रखें' डिब्बा (नीचे)। लौटाता है डिब्बे का ऊपरी y।"""
+    if not rem: return BAR_Y - 12
+    f = font(26, "hi", "Bold")
+    lines = wrap(d, rem, f, 660)[:2]
+    top = BAR_Y - 12 - (34 + 34 * len(lines))
+    if show:
+        d.rounded_rectangle((40, top, 740, BAR_Y - 12), 10, fill="#f7941d")
+        d.text((56, top + 2), "याद रखें", font=font(21, "hi", "Bold"), fill="#5a1a00")
+        y = top + 30
+        for ln in lines:
+            d.text((56, y), ln, font=f, fill=WHITE); y += 34
+    return top
+
+
+def _bullets_lim(d, pts, y, lim, size=30, gap=12):
+    f = font(size, "hi", "SemiBold")
+    lh = int(size * 1.32)
+    for p in pts:
+        lines = wrap(d, re.sub(r"^\s*[•\-–]\s*", "", p), f, 690)
+        if y + lh * len(lines) > lim: break
+        d.ellipse((48, y + lh // 2 - 2, 59, y + lh // 2 + 9), fill="#ffcf3f")
+        for ln in lines:
+            d.text((70, y), ln, font=f, fill=WHITE); y += lh
+        y += gap
+    return y
+
+
+def steps(slide):
+    """एक स्लाइड को छोटे कदमों में बाँटो: हर कदम पर एक चीज़ आती है और उसी समय बोली जाती है।
+    लौटाता है [(reveal, बोलना, अतिरिक्त_ठहराव)]"""
+    k = slide.get("kind", "bullets")
+    pts = [item(p) for p in slide.get("points", [])]
+    rem = item(slide["remember"]) if slide.get("remember") else None
+    S = []
+    if k == "intro":
+        parts = slide.get("parts", [])
+        S.append(({"n": 0}, slide.get("narration", ""), 0.2))
+        for i, p in enumerate(parts, 1): S.append(({"n": i}, p.replace(":", " —"), 0.1))
+        if parts: S.append(({"n": len(parts)}, "तो चलिए शुरू करते हैं।", 0.3))
+    elif k == "term":
+        S.append(({"n": 0}, slide.get("say_head") or f"{slide.get('en', '')} यानी {slide.get('hi', '')}।", 0.2))
+        for i, (_, say) in enumerate(pts, 1): S.append(({"n": i}, say, 0.15))
+        if rem: S.append(({"n": len(pts), "rem": 1}, "याद रखें — " + rem[1], 0.4))
+    elif k in ("mcq", "mcq_q", "mcq_a"):
+        opts = slide.get("options") or []
+        S.append(({"o": 0}, f"प्रश्न {slide.get('qno', '')}। {slide.get('question', '')}", 0.2))
+        for i, o in enumerate(opts[:4]): S.append(({"o": i + 1}, f"{'ABCD'[i]} — {clean_opt(o)}", 0.1))
+        S.append(({"o": 4}, "सोचिए… आपका उत्तर क्या है? तीन… दो… एक…", 1.0))
+        L = slide.get("answer_letter", "")
+        ai = "ABCD".find(L) if L else -1
+        if ai >= 0 and ai < len(opts):
+            S.append(({"o": 4, "ans": 1}, f"सही उत्तर है विकल्प {L} — {clean_opt(opts[ai])}।", 0.3))
+        ex = [item(e) for e in slide.get("explain", [])]
+        for i, (_, say) in enumerate(ex, 1): S.append(({"o": 4, "ans": 1, "n": i}, say, 0.15))
+        if rem: S.append(({"o": 4, "ans": 1, "n": len(ex), "rem": 1}, "याद रखें — " + rem[1], 0.4))
+    elif k == "qa":
+        S.append(({"n": -1}, "प्रश्न — " + slide.get("question", ""), 0.3))
+        for i, (_, say) in enumerate(pts, 1): S.append(({"n": i}, ("उत्तर — " if i == 1 else "") + say, 0.15))
+        if rem: S.append(({"n": len(pts), "rem": 1}, "याद रखें — " + rem[1], 0.4))
+    else:
+        S.append(({"n": len(pts)}, slide.get("narration", ""), 0.3))
+    return [x for x in S if x[1].strip()]
+
+
+def render(slide, chapter, out, rv=None):
+    rv = rv if rv is not None else {"n": 99, "o": 4, "ans": 1, "rem": 1}
     img = _bg()
     k = slide.get("kind", "bullets")
     _chrome(img, chapter, slide.get("part", "") if k not in ("intro", "outro", "section") else "")
     d = ImageDraw.Draw(img)
+    n = rv.get("n", 99)
+    rem_t = item(slide["remember"])[0] if slide.get("remember") else ""
+    lim = _rem_box(d, rem_t, bool(rv.get("rem"))) - 8
+    pts = [item(p)[0] for p in slide.get("points", [])]
     if k == "intro":
-        d.text((48, 105), slide.get("series", "सामान्य अध्ययन सीरीज़"), font=font(36, "hi", "Bold"), fill=LBLUE)
-        y = 170
+        d.text((48, 100), slide.get("series", "सामान्य अध्ययन सीरीज़"), font=font(34, "hi", "Bold"), fill=LBLUE)
+        y = 150
         if slide.get("chapter_no"):
-            d.text((48, y), f"अध्याय {slide['chapter_no']}", font=font(70, "hi"), fill=YEL); y += 92
-        for ln in wrap(d, slide.get("title", slide.get("heading", "")), font(60, "hi"), 680)[:3]:
-            d.text((48, y), ln, font=font(60, "hi"), fill=WHITE); y += 76
+            d.text((48, y), f"अध्याय {slide['chapter_no']}", font=font(62, "hi"), fill=YEL); y += 80
+        for ln in wrap(d, slide.get("title", slide.get("heading", "")), font(54, "hi"), 680)[:2]:
+            d.text((48, y), ln, font=font(54, "hi"), fill=WHITE); y += 68
+        y += 14
+        for p in slide.get("parts", [])[:max(0, n)]:
+            d.rounded_rectangle((44, y, 740, y + 50), 10, fill="#16336e", outline="#5aa9f0", width=2)
+            d.ellipse((62, y + 16, 80, y + 34), fill="#36c96b")
+            d.text((94, y + 4), p, font=font(28, "hi", "SemiBold"), fill=WHITE); y += 62
     elif k == "section":
         f = font(64, "hi")
         lines = wrap(d, slide.get("heading", ""), f, 660)
@@ -111,16 +196,16 @@ def render(slide, chapter, out):
         d.line((50, y + 10, 600, y + 10), fill="#ffcf3f", width=4)
     elif k == "term":
         x, y = 48, 128
-        fe, fh, fq = font(50, "en"), font(58, "hi"), font(50, "en")
+        fe, fh = font(50, "en"), font(58, "hi")
         en, hi = slide.get("en", ""), slide.get("hi", "")
         if en and d.textlength(en + " = " + hi, font=fe) > 700: fe, fh = font(40, "en"), font(48, "hi")
         if en:
             d.text((x, y + 4), en, font=fe, fill=LBLUE); x += d.textlength(en, font=fe) + 16
-            d.text((x, y + 4), "=", font=fq, fill=YEL); x += d.textlength("=", font=fq) + 16
+            d.text((x, y + 4), "=", font=fe, fill=YEL); x += d.textlength("=", font=fe) + 16
         d.text((x, y - 6), hi or slide.get("heading", ""), font=fh, fill=YEL)
         d.line((48, 212, 740, 212), fill="#ffcf3f", width=3)
-        _bullets(d, slide.get("points", []), 226)
-    elif k in ("mcq_q", "mcq_a"):
+        _bullets_lim(d, pts[:n], 226, lim)
+    elif k in ("mcq", "mcq_q", "mcq_a"):
         f = font(25, "hi", "Bold")
         lab = f"प्रश्न {slide.get('qno', '')}".strip()
         w = d.textlength(lab, font=f)
@@ -132,22 +217,21 @@ def render(slide, chapter, out):
             d.text((44, y), ln, font=fq, fill=WHITE); y += 46
         y += 12
         opts = (slide.get("options") or [])[:4]
-        ans = slide.get("answer_letter", "") if k == "mcq_a" else ""
+        ans = slide.get("answer_letter", "") if rv.get("ans") else ""
         fo = font(29, "hi", "SemiBold")
-        for i, o in enumerate(opts):
+        for i, o in enumerate(opts[:rv.get("o", 4)]):
             L = "ABCD"[i]
             bx, by = 40 + (i % 2) * 362, y + (i // 2) * 74
-            ok = L == ans
-            d.rounded_rectangle((bx, by, bx + 345, by + 60), 10, fill="#22a447" if ok else "#1d3466",
-                                outline="#b8f5b0" if ok else "#3d5a99", width=3 if ok else 2)
-            _letter(d, bx + 30, by + 30, L, YEL if ok else "#c9a227", "#5a2a00")
-            t = re.sub(r"^\(?[A-Da-d]\)?[\.\):]?\s*", "", str(o))
-            while d.textlength(t, font=fo) > 260: t = t[:-2]
-            d.text((bx + 58, by + 8), t, font=fo, fill=WHITE)
-            if ok:
-                d.line([(bx + 300, by + 32), (bx + 312, by + 44), (bx + 332, by + 16)], fill=WHITE, width=5)
-        y += 74 * ((len(opts) + 1) // 2) + 16
-        if k == "mcq_a": _bullets(d, slide.get("explain", []), y, size=28, gap=8)
+            ok, dim = L == ans, bool(ans) and L != ans
+            d.rounded_rectangle((bx, by, bx + 345, by + 60), 10, fill="#22a447" if ok else "#132447" if dim else "#1d3466",
+                                outline="#b8f5b0" if ok else "#2a3f6e" if dim else "#3d5a99", width=3 if ok else 2)
+            _letter(d, bx + 30, by + 30, L, YEL if ok else "#6b5a24" if dim else "#c9a227", "#5a2a00")
+            t = clean_opt(o)
+            while d.textlength(t, font=fo) > 250: t = t[:-2]
+            d.text((bx + 58, by + 8), t, font=fo, fill="#7f8db0" if dim else WHITE)
+            if ok: d.line([(bx + 300, by + 32), (bx + 312, by + 44), (bx + 332, by + 16)], fill=WHITE, width=5)
+        y += 74 * ((len(opts) + 1) // 2) + 14
+        if rv.get("ans"): _bullets_lim(d, [item(e)[0] for e in slide.get("explain", [])][:n], y, lim, size=28, gap=8)
     elif k == "qa":
         fq = font(32, "hi", "Bold")
         ql = wrap(d, slide.get("question", slide.get("heading", "")), fq, 660)[:3]
@@ -158,17 +242,28 @@ def render(slide, chapter, out):
         for ln in ql:
             d.text((58, y), ln, font=fq, fill=WHITE); y += 44
         y = 128 + bh + 6
-        d.text((44, y), "उत्तर :", font=font(30, "hi", "Bold"), fill=LBLUE)
-        _bullets(d, slide.get("points", []), y + 46, size=29, gap=8)
-    else:   # bullets / outro
+        if n >= 0:
+            d.text((44, y), "उत्तर :", font=font(30, "hi", "Bold"), fill=LBLUE)
+            _bullets_lim(d, pts[:n], y + 46, lim, size=29, gap=8)
+    else:
         fh = font(48, "hi")
         y = 128
         for ln in wrap(d, slide.get("heading", ""), fh, 690)[:2]:
             d.text((48, y), ln, font=fh, fill=YEL); y += 60
         d.line((48, y + 8, 740, y + 8), fill="#ffcf3f", width=3)
-        _bullets(d, slide.get("points", []), y + 24)
+        _bullets_lim(d, pts[:n], y + 24, lim)
     img.convert("RGB").save(out)
     return out
+
+
+def delta(prev, cur, out):
+    """दो अवस्थाओं में जो नया आया, उसका टुकड़ा (x, y, png) — उसी को एनिमेट करेंगे।"""
+    a, b = Image.open(prev).convert("RGB"), Image.open(cur).convert("RGB")
+    bb = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 18 else 0).getbbox()
+    if not bb: return None
+    x0, y0, x1, y1 = max(0, bb[0] - 6), max(0, bb[1] - 6), min(W, bb[2] + 6), min(BAR_Y, bb[3] + 6)
+    b.crop((x0, y0, x1, y1)).save(out)
+    return x0, y0, out
 
 
 def ring_pic(src, out):
@@ -213,6 +308,33 @@ def ticker_assets(wd):
     bp = f"{wd}/tblock.png"; b.save(bp)
     _strip[wd] = (sp, bp, L)
     return _strip[wd]
+
+
+def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False):
+    """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तैरती तस्वीर + चलती पट्टी + आवाज़।"""
+    sp, bp, L = ticker_assets(wd)
+    cx, cy, _ = RING
+    px, py = cx - PIC // 2, cy - PIC // 2
+    ins = ["-loop", "1", "-t", f"{dur:.2f}", "-i", base, "-loop", "1", "-t", f"{dur:.2f}", "-i", pic_png,
+           "-loop", "1", "-t", f"{dur:.2f}", "-i", sp, "-loop", "1", "-t", f"{dur:.2f}", "-i", bp, "-i", audio]
+    fc = ""
+    cur = "[0:v]"
+    if dl:
+        x, y, cp = dl
+        ins += ["-loop", "1", "-t", f"{dur:.2f}", "-i", cp]
+        fc += (f"[5:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[d];"
+               f"{cur}[d]overlay=x={x}:y='{y}+max(0,14-35*t)':eval=frame[s0];")
+        cur = "[s0]"
+    fc += f"[1:v]format=rgba{',fade=t=in:st=0:d=0.5:alpha=1' if first else ''}[p];"
+    fc += f"{cur}[p]overlay=x={px}:y='{py}+7*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
+    fc += f"[a][2:v]overlay=x='262-mod(({t0:.2f}+t)*110,{L})':y={BAR_Y}[b];"
+    fades = ",fade=t=in:st=0:d=0.3" if first else ""
+    if last: fades += f",fade=t=out:st={max(0, dur - 0.3):.2f}:d=0.3"
+    fc += f"[b][3:v]overlay=0:{BAR_Y},format=yuv420p{fades}[v]"
+    run(["ffmpeg", "-y", *ins, "-filter_complex", fc, "-map", "[v]", "-map", "4:a", "-c:v", "libx264",
+         "-preset", "veryfast", "-crf", "26", "-r", "25", "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
+         "-ac", "1", "-af", "apad", "-t", f"{dur:.2f}", out])
+    return out
 
 
 def clip(bg, pic_png, audio, out, t0, wd, dur):
