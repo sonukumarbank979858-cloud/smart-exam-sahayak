@@ -5,7 +5,8 @@ Pipeline (same as Smart Exam Academy videos):
   -> slide image (left: heading + points, right: picture)
   -> right-side picture animated (slow zoom / pan) -> per-slide clip -> one MP4.
 """
-import asyncio, json, os, re, subprocess, tempfile, time, html, urllib.parse, random
+import shutil
+import asyncio, json, os, re, subprocess, tempfile, time, html, urllib.parse, random, traceback
 import requests
 
 VOICES = {"arjun": "hi-IN-ArjunNeural", "madhur": "hi-IN-MadhurNeural",
@@ -190,39 +191,68 @@ def script_from_text(ai, text):
 
 
 # ---------------- PICTURES ----------------
-def get_image(prompt, out):
-    seed = random.randint(1, 99999)
-    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + ", educational illustration, clean, vibrant")
-           + f"?width=768&height=768&nologo=true&seed={seed}")
-    for _ in range(3):
+IMG_STYLE = ", vibrant detailed 3D educational illustration, cinematic lighting, rich colors, no text, no letters, no words, no labels, no watermark"
+_img_cache = {}
+
+
+def _gw_image(prompt, out):
+    """Cloudflare FLUX (Vyom Gateway /v1/images) — तेज़ और मुफ़्त, बिना अक्षर वाली साफ़ तस्वीर।"""
+    import agent
+    if not agent.GTOKEN: return None
+    url = agent.GATEWAY.rsplit("/chat/completions", 1)[0] + "/images"
+    for _ in range(2):
         try:
-            r = requests.get(url, timeout=120)
-            if r.ok and r.headers.get("content-type", "").startswith("image"):
+            r = requests.post(url, json={"prompt": prompt + IMG_STYLE}, timeout=90,
+                              headers={"Authorization": f"Bearer {agent.GTOKEN}"})
+            if r.ok and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
                 open(out, "wb").write(r.content); return out
-        except Exception:
-            pass
-        time.sleep(4)
-    # fallback: a real photo/diagram from Wikimedia Commons
-    try:
-        q = " ".join(prompt.split()[:4])
-        r = requests.get("https://commons.wikimedia.org/w/api.php", timeout=30,
-                         headers={"User-Agent": "SmartExamSahayak/1.0"},
-                         params={"action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
-                                 "gsrsearch": q + " filetype:bitmap", "gsrlimit": 5, "prop": "imageinfo",
-                                 "iiprop": "url", "iiurlwidth": 800}).json()
-        for pg in (r.get("query", {}).get("pages", {}) or {}).values():
-            u = pg["imageinfo"][0].get("thumburl")
-            if u:
-                img = requests.get(u, timeout=60, headers={"User-Agent": "SmartExamSahayak/1.0"})
-                if img.ok:
-                    open(out + ".src", "wb").write(img.content)
-                    run(["ffmpeg", "-y", "-i", out + ".src", "-vf",
-                         "scale=768:768:force_original_aspect_ratio=decrease,pad=768:768:(ow-iw)/2:(oh-ih)/2:white",
-                         "-frames:v", "1", out])
-                    return out
-    except Exception:
-        pass
-    run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x1e88e5:s=768x768", "-frames:v", "1", out])
+            print("gw image", r.status_code, r.text[:150])
+        except Exception as e:
+            print("gw image err", e)
+        time.sleep(3)
+    return None
+
+
+def _wiki_image(prompt, out):
+    """विषय के Wikipedia पेज की मुख्य तस्वीर (random चार्ट नहीं)।"""
+    q = " ".join(re.sub(r"[^A-Za-z0-9 ]", " ", prompt).split()[:5])
+    if not q: return None
+    r = requests.get("https://en.wikipedia.org/w/api.php", timeout=30, headers={"User-Agent": "SmartExamSahayak/1.0"},
+                     params={"action": "query", "format": "json", "generator": "search", "gsrsearch": q, "gsrlimit": 3,
+                             "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": 800}).json()
+    pages = sorted((r.get("query", {}).get("pages", {}) or {}).values(), key=lambda p: p.get("index", 9))
+    for pg in pages:
+        u = (pg.get("thumbnail") or {}).get("source", "")
+        if u and not re.search(r"(chart|graph|plot|map|logo|flag|svg|table|diagram_of)", u, re.I):
+            img = requests.get(u, timeout=60, headers={"User-Agent": "SmartExamSahayak/1.0"})
+            if img.ok:
+                open(out + ".src", "wb").write(img.content)
+                run(["ffmpeg", "-y", "-i", out + ".src", "-vf",
+                     "scale=768:768:force_original_aspect_ratio=decrease,pad=768:768:(ow-iw)/2:(oh-ih)/2:white",
+                     "-frames:v", "1", out])
+                return out
+    return None
+
+
+def get_image(prompt, out):
+    key = prompt.strip().lower()
+    if key in _img_cache and os.path.exists(_img_cache[key]):
+        shutil.copy(_img_cache[key], out); return out
+    got = _gw_image(prompt, out)
+    if not got:   # pollinations: अब 45 सेकंड में 1 तस्वीर — सिर्फ़ एक कोशिश
+        try:
+            url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + IMG_STYLE)
+                   + f"?width=768&height=768&nologo=true&seed={random.randint(1, 99999)}")
+            r = requests.get(url, timeout=90)
+            if r.ok and r.headers.get("content-type", "").startswith("image"):
+                open(out, "wb").write(r.content); got = out
+        except Exception: pass
+    if not got:
+        try: got = _wiki_image(prompt, out)
+        except Exception: got = None
+    if not got:
+        run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x1e88e5:s=768x768", "-frames:v", "1", out])
+    _img_cache[key] = out
     return out
 
 
@@ -248,7 +278,7 @@ def slide_png(slide, idx, total, title, out_png):
     doc = (f"<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>"
            f"<div class='brand'>Smart Exam Academy</div><div class='no'>{idx}/{total}</div>"
            f"<div class='left'><h1>{html.escape(slide.get('heading',''))}</h1><ul>{pts}</ul></div>"
-           f"<div class='frame'></div><div class='foot'>{html.escape(title)[:70]}</div></body></html>")
+           f"<div class='frame'></div><div class='foot'>{html.escape(title[:75])}</div></body></html>")
     pdf = out_png[:-4] + ".pdf"
     HTML(string=doc).write_pdf(pdf)
     run(["pdftoppm", "-png", "-singlefile", "-scale-to-x", str(W), "-scale-to-y", str(H), pdf, out_png[:-4]])
@@ -473,6 +503,26 @@ THUMB_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{
  .t {{ position:absolute; left:40px; top:90px; width:490px; font-size:62px; line-height:1.15; font-weight:800; color:#fff;
  text-shadow:4px 4px 0 #000 }} .y {{ color:#ffd54f }} .b {{ position:absolute; left:40px; bottom:40px; background:#e53935;
  color:#fff; font-size:34px; font-weight:800; padding:10px 24px; border-radius:10px }}"""
+
+
+def thumbnail_pro(ai, topic, title, wd, kind="oneshot"):
+    """चैनल जैसी थंबनेल: बाएँ-दाएँ AI तस्वीरें, अध्याय रिबन, बड़ा पीला शीर्षक, English उपशीर्षक, MCQ बॉक्स, परीक्षा पट्टी, 100% सील।"""
+    import thumb
+    info = {}
+    try:
+        info = json.loads(ai(f"YouTube thumbnail for Hindi exam-prep video on '{topic}'. Return JSON "
+                             '{"en": short English title (max 32 chars), "left": English image prompt of the main subject, '
+                             '"right": English image prompt of a second related subject (person/object), both on dark blue background}',
+                             as_json=True))
+    except Exception: traceback.print_exc()
+    pics = [get_image(info.get("left") or topic, f"{wd}/thL.jpg"),
+            get_image(info.get("right") or (topic + " related scene"), f"{wd}/thR.jpg")]
+    m_ = re.search(r"(अध्याय|chapter|ch\.?)\s*(\d+)", topic, re.I)
+    clean = re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
+    opts = {"story": dict(band="पूरी कहानी हिंदी में", boxes=("STORY", "आसान भाषा|पूरा इतिहास")),
+            "slides": dict(band="फटाफट रिवीज़न", boxes=("MCQ", "Important|Questions"))}.get(kind, {})
+    return thumb.make(clean, f"{wd}/thumb.jpg", en=(info.get("en") or "")[:40],
+                      chapter=f"अध्याय {m_.group(2)}" if m_ else "", pics=pics, **opts)
 
 
 def thumbnail(title, pic, out_png, tag="ONE SHOT"):

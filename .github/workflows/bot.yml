@@ -22,7 +22,8 @@ jobs:
           path: data
           key: sahayak-mem-${{ github.run_id }}
           restore-keys: sahayak-mem-
-      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-core fonts-noto-extra libpango-1.0-0 libpangoft2-1.0-0 ffmpeg poppler-utils
+      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-core fonts-noto-extra libpango-1.0-0 libpangoft2-1.0-0 libfribidi0 libharfbuzz0b libraqm0 ffmpeg poppler-utils
+      - run: mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && fc-cache -f
       - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
       - run: python bot.py
         continue-on-error: true

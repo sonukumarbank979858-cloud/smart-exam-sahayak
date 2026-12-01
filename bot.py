@@ -136,9 +136,9 @@ def produce(chat, kind, topic, n=None):
     title = sc.get("title", topic)
     send_file(chat, path, "sendVideo", "video", f"🎬 {title}"[:1000], always_drive=True)
     try:
-        th = media.thumbnail(title, media.get_image(topic + ", dramatic cover art", wd + "/th.jpg"), wd + "/thumb.png", tag)
+        th = media.thumbnail_pro(gemini, topic, title, wd, kind)
         with open(th, "rb") as f:
-            tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 थंबनेल"}, files={"photo": ("thumb.png", f)})
+            tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])

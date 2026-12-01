@@ -2,3 +2,4 @@ requests
 weasyprint
 edge-tts
 playwright
+Pillow
