@@ -31,6 +31,22 @@ VISION = ["cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct", "nvidia:moonshot
 REMOTE = "https://raw.githubusercontent.com/sonukumarbank979858-cloud/vyom-config/main/models.json"
 
 
+SKILLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
+
+
+def skills_for(text):
+    """Load skill files whose keywords match the request (skills/*.md, first line 'keywords: a, b')."""
+    out = []
+    for fn in sorted(os.listdir(SKILLS)) if os.path.isdir(SKILLS) else []:
+        if not fn.endswith(".md"): continue
+        body = open(os.path.join(SKILLS, fn), encoding="utf-8").read()
+        first, _, rest = body.partition("\n")
+        kws = [k.strip().lower() for k in first.replace("keywords:", "").split(",") if k.strip()]
+        if first.startswith("keywords:") and any(k in text.lower() for k in kws):
+            out.append(rest.strip())
+    return "\n\n".join(out)[:9000]
+
+
 def load_mem():
     try:
         return json.load(open(MEM))
@@ -274,6 +290,8 @@ TOOLS_DOC = """उपलब्ध tools (args JSON में):
 - mcq_pdf {"subject": "...", "topic": "...", "n": 25} : MCQ PDF बनाकर भेजना
 - audio {"text": "...", "voice": "arjun"} : हिंदी आवाज़ में MP3 भेजना
 - video {"topic": "...", "slides": 8} : स्लाइड + आवाज़ वाला वीडियो बनाकर भेजना
+- run_code {"lang": "python|node|bash", "code": "..."} : कोड सच में चलाकर output/error देखना (जवाब देने से पहले अपना कोड टेस्ट करो)
+- send_file {"name": "app.py", "content": "..."} : पूरा कोड/फ़ाइल यूज़र को डाउनलोड के लिए भेजना
 - remember {"fact": "..."} : यूज़र की कोई बात हमेशा के लिए याद रखना
 """
 
@@ -284,7 +302,8 @@ SYSTEM = """तुम "Smart Exam Sahayak" हो — Sonu Kumar (Smart Exam Aca
 - पढ़ाई/ज्ञान वाले सवाल पर विस्तार से, पूरा जवाब दो: शीर्षक, मुख्य बिंदु (•), उदाहरण, ज़रूरी तथ्य/तारीख़ें, परीक्षा के लिए याद रखने लायक बातें, और अंत में 2-3 लाइन का सार। छोटा-मोटा जवाब नहीं।
 - सामान्य बातचीत (नमस्ते, धन्यवाद) पर छोटा जवाब।
 - तुम्हारी अपनी जानकारी पुरानी है। आज की तारीख़ नीचे दी है। ताज़ा जानकारी (vacancy, result, admit card, तारीख़, खबर, दाम) के लिए पहले web_search और ज़रूरत हो तो read_url करो, बिना web_search किए ऐसा final जवाब कभी मत दो; जवाब में स्रोत का link दो।
-- जवाब Telegram पर जाएगा: markdown (**, ###, | तालिका |) मत लगाओ। शीर्षक के लिए 📌, बिंदुओं के लिए •, ज़रूरी शब्द के लिए साधारण text।
+- कोड हमेशा ```python ... ``` (या सही भाषा) के अंदर, पूरी indentation के साथ लिखो।
+- जवाब Telegram पर जाएगा: कोड के अलावा markdown (**, ###, | तालिका |) मत लगाओ। शीर्षक के लिए 📌, बिंदुओं के लिए •, ज़रूरी शब्द के लिए साधारण text।
 - कोई तथ्य पक्का न हो तो साफ़ बताओ।
 
 काम कैसे करो (फ़ॉर्म भरना आदि):
@@ -301,29 +320,66 @@ SYSTEM = """तुम "Smart Exam Sahayak" हो — Sonu Kumar (Smart Exam Aca
 या काम/जवाब पूरा होने पर:
 {{"final": "यूज़र के लिए पूरा जवाब"}}
 
+इस काम के लिए सीखी हुई विधियाँ (skills):
+{skills}
+
 यूज़र के बारे में याद रखी बातें:
 {facts}
 आज की तारीख़: {today}
 """
 
 
+CODEY = re.compile(r"python|पायथन|javascript|\bjs\b|node|bash|कोड|code|program|प्रोग्राम|script|स्क्रिप्ट|function|bug|error", re.I)
 FRESH = re.compile(r"ताज़ा|ताजा|खबर|ख़बर|vacancy|वैकेंसी|भर्ती|result|रिज़ल्ट|रिजल्ट|admit|एडमिट|notification|अधिसूचना|आज|today|latest|news|तारीख|date|202[5-9]|दाम|price|कब", re.I)
 
 
+def _tidy_line(ln):
+    ind = ln[:len(ln) - len(ln.lstrip())].replace("\t", "    ")
+    s = ln.strip()
+    if re.fullmatch(r"\|?[\s:\-|]+\|?", s) and "-" in s: return None          # table separator
+    if s.startswith("|") and s.endswith("|"):
+        s = " — ".join(c.strip() for c in s.strip("|").split("|"))
+    s = re.sub(r"^#{1,6}\s*", "📌 ", s)
+    s = re.sub(r"^[-*]\s+", "• ", s)
+    s = re.sub(r"^---+$", "", s)
+    s = s.replace("**", "").replace("__", "")
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    return ind + s
+
+
 def tidy(t):
-    """Markdown -> clean Telegram text."""
-    out = []
+    """Markdown -> Telegram HTML. Code blocks keep their indentation inside <pre>."""
+    out, code, lang, in_code = [], [], "", False
     for ln in t.splitlines():
-        s = ln.strip()
-        if re.fullmatch(r"\|?[\s:\-|]+\|?", s) and "-" in s: continue          # table separator
-        if s.startswith("|") and s.endswith("|"):
-            s = " — ".join(c.strip() for c in s.strip("|").split("|"))
-        s = re.sub(r"^#{1,6}\s*", "📌 ", s)
-        s = re.sub(r"^[-*]\s+", "• ", s)
-        s = re.sub(r"^---+$", "", s)
-        s = s.replace("**", "").replace("__", "")
-        out.append(s)
+        if ln.strip().startswith("```"):
+            if in_code:
+                cls = f' class="language-{lang}"' if lang else ""
+                out.append(f"<pre><code{cls}>" + html.escape("\n".join(code)) + "</code></pre>")
+                code, in_code = [], False
+            else:
+                lang, in_code = ln.strip()[3:].strip(), True
+            continue
+        if in_code: code.append(ln); continue
+        s = _tidy_line(ln)
+        if s is not None: out.append(html.escape(s, quote=False))
+    if in_code and code:
+        out.append("<pre><code>" + html.escape("\n".join(code)) + "</code></pre>")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def run_code(lang, code, timeout=40):
+    import subprocess, tempfile
+    ext, cmd = {"python": (".py", ["python3"]), "node": (".js", ["node"]), "javascript": (".js", ["node"]),
+                "bash": (".sh", ["bash"])}.get(lang.lower(), (".py", ["python3"]))
+    with tempfile.NamedTemporaryFile("w", suffix=ext, delete=False, dir="/tmp") as f:
+        f.write(code)
+    try:
+        r = subprocess.run(cmd + [f.name], capture_output=True, text=True, timeout=timeout, cwd="/tmp",
+                           env={"PATH": os.environ.get("PATH", ""), "HOME": "/tmp"})
+        out = (r.stdout[-3500:] + ("\n[stderr]\n" + r.stderr[-2500:] if r.stderr else "")).strip()
+        return f"exit={r.returncode}\n{out or '(कोई output नहीं)'}"
+    except subprocess.TimeoutExpired:
+        return f"{timeout} सेकंड में पूरा नहीं हुआ (timeout)"
 
 
 SUBMIT_WORDS = re.compile(r"submit|pay|payment|final|confirm|proceed to pay|सबमिट|भुगतान|जमा|पुष्टि", re.I)
@@ -335,7 +391,8 @@ def run(io, user_text, chat_id, images=None, files=None):
     mem = load_mem()
     hist = mem["history"].setdefault(str(chat_id), [])
     facts = "\n".join("• " + f for f in mem["facts"][-40:]) or "(अभी कुछ नहीं)"
-    sysmsg = SYSTEM.format(tools=TOOLS_DOC, facts=facts, today=time.strftime("%d-%m-%Y"))
+    sysmsg = SYSTEM.format(tools=TOOLS_DOC, facts=facts, today=time.strftime("%d-%m-%Y"),
+                           skills=skills_for(user_text) or "(कोई ख़ास नहीं)")
     files = files or {}
     if files:
         user_text += "\n(यूज़र की भेजी फ़ाइलें: " + ", ".join(files) + ")"
@@ -346,7 +403,8 @@ def run(io, user_text, chat_id, images=None, files=None):
             vision=True)
         user_text = f"[यूज़र ने फोटो भेजी। फोटो में: {desc}]\n{user_text or 'इस फोटो के बारे में मदद करो।'}"
     msgs = [{"role": "system", "content": sysmsg}] + hist[-12:] + [{"role": "user", "content": user_text}]
-    approved = searched = False
+    approved = searched = tested = False
+    fixes = 0
     final = None
     for step in range(25):
         out, used = chat(msgs, prefer=mem.get("model", "auto"))
@@ -359,7 +417,17 @@ def run(io, user_text, chat_id, images=None, files=None):
                 msgs.append({"role": "assistant", "content": json.dumps(act, ensure_ascii=False)})
                 msgs.append({"role": "user", "content": "यह ताज़ा जानकारी का सवाल है। पहले web_search करो, फिर जवाब दो। अगला JSON।"})
                 searched = True; continue
+            blk = re.search(r"```(python|py|javascript|js|node|bash|sh)\s*\n(.*?)```", act["final"], re.S | re.I)
+            if blk and fixes < 2 and not re.search(r"input\(|prompt\(|readline|while True|app\.run|polling|serve_forever|listen\(", blk.group(2)):
+                lang = {"py": "python", "js": "node", "javascript": "node", "sh": "bash"}.get(blk.group(1).lower(), blk.group(1).lower())
+                res = run_code(lang, blk.group(2), timeout=20)
+                if not res.startswith("exit=0"):
+                    fixes += 1
+                    msgs.append({"role": "assistant", "content": json.dumps(act, ensure_ascii=False)})
+                    msgs.append({"role": "user", "content": f"तुम्हारा कोड चलाने पर यह error आया:\n{res[:2500]}\nकोड ठीक करो (run_code से जाँच सकते हो) और फिर पूरा final दो। अगला JSON।"})
+                    continue
             final = act["final"]; break
+        if act.get("tool") == "run_code": tested = True
         if act.get("tool") in ("web_search", "read_url", "browser_open"): searched = True
         tool, a = act.get("tool"), act.get("args") or {}
         if step and step % 4 == 0:
@@ -404,6 +472,11 @@ def run(io, user_text, chat_id, images=None, files=None):
                 sc = media.make_script(simple, a["topic"], min(int(a.get("slides", 8)), 20))
                 path, full = media.make_video(sc, progress=io.send, shrink=True)
                 io.video(path, sc.get("title", "")); res = "वीडियो भेज दिया"
+            elif tool == "run_code":
+                res = run_code(a.get("lang", "python"), a.get("code", ""))
+            elif tool == "send_file":
+                p = os.path.join("/tmp", os.path.basename(a.get("name", "code.txt")))
+                open(p, "w", encoding="utf-8").write(a.get("content", "")); io.doc(p, a.get("name", "")); res = "फ़ाइल भेज दी"
             elif tool == "remember":
                 mem["facts"].append(a["fact"]); save_mem(mem); res = "याद कर लिया"
             else:
