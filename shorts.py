@@ -71,12 +71,12 @@ def quiz_script(ai, topic):
     p = (f"हिंदी YouTube Shorts क्विज़ '{topic}' पर। JSON दो: "
          '{"subject": "विषय एक शब्द में (जैसे इतिहास, भूगोल, विज्ञान)", "title": "छोटा शीर्षक", '
          '"mcqs": [{"question": "छोटा प्रश्न (60 अक्षर तक)", "options": ["", "", "", ""], "answer_index": 0}]} '
-         "ठीक 5 MCQ, तथ्य बिल्कुल सही (परीक्षा-स्तर), विकल्प छोटे (20 अक्षर तक), answer_index 0-3, सही उत्तर अलग-अलग स्थान पर।")
+         "ठीक 5 MCQ, तथ्य बिल्कुल सही (परीक्षा-स्तर), विकल्प छोटे (20 अक्षर तक), answer_index 0-3, सही उत्तर अलग-अलग स्थान पर। तारीख़ हिंदी में लिखो (जैसे 26 जनवरी 1950), 1950-01-26 जैसी नहीं।")
     d = ai(p, as_json=True)
     return json.loads(d) if isinstance(d, str) else d
 
 
-def card(subject, n, total, q, opts, ans, out, th=None):
+def card(subject, n, total, q, opts, ans, out, th=None, show=4, only=None):
     th = th or THEMES[0]
     """स्क्रीनशॉट वाला Shorts कार्ड: ग्रेडिएंट, लोगो, पीली पट्टी, प्रश्न, 4 विकल्प; ans दिया हो तो सही हरा।"""
     img = Image.new("RGB", (SW, SH)); px = img.load()
@@ -104,20 +104,24 @@ def card(subject, n, total, q, opts, ans, out, th=None):
         thumb.ctext(img, SW // 2, y, ln, fq, "#ffffff", stroke=3, stroke_fill="#000000"); y += int(fq.size * 1.35)
     fo = thumb.fit(d, "(A) " + max(opts, key=len), "hi", SW - 220, 64, 36)
     oy = max(940, y + 80)
+    ti = Image.new("RGBA", (SW, SH), (0, 0, 0, 0)) if only is not None else img
+    dd = ImageDraw.Draw(ti)
     for i, o in enumerate(opts[:4]):
+        if (only is not None and i != only) or (only is None and i >= show): oy += 170; continue
         box = (80, oy, SW - 80, oy + 140)
         dim = ans is not None and i != ans
         if ans is not None and i == ans:
-            d.rounded_rectangle(box, th["r"], fill=th["ok"], outline="#ffffff", width=6); col = "#ffffff"
+            dd.rounded_rectangle(box, th["r"], fill=th["ok"], outline="#ffffff", width=6); col = "#ffffff"
         else:
             fc = _hex(th["opt"])
             if dim: fc = tuple(int(v * 0.55 + 140 * 0.45) for v in fc)
-            d.rounded_rectangle(box, th["r"], fill=fc); col = ("#c3c7da" if sum(fc) < 380 else "#555a70") if dim else th["optt"]
+            dd.rounded_rectangle(box, th["r"], fill=fc); col = ("#c3c7da" if sum(fc) < 380 else "#555a70") if dim else th["optt"]
         txt = f"({LETTERS[i]}) {o}"
         ty = oy + 70 - int(fo.size * 0.62)
-        if th["align"] == "l": d.text((130, ty), txt, font=fo, fill=col)
-        else: thumb.ctext(img, SW // 2, ty, txt, fo, col)
+        if th["align"] == "l": dd.text((130, ty), txt, font=fo, fill=col)
+        else: thumb.ctext(ti, SW // 2, ty, txt, fo, col)
         oy += 170
+    if only is not None: ti.save(out); return out
     if ans is not None:
         fh = thumb.fit(d, "सही उत्तर हरे रंग में", "hi", SW - 300, 64, 40)
         thumb.ctext(img, SW // 2, oy + 20, "सही उत्तर हरे रंग में", fh, th["band"])
@@ -133,18 +137,31 @@ def make(ai, topic, progress=None, voice="arjun"):
     qs = [m for m in d.get("mcqs", []) if len(m.get("options", [])) == 4][:5]
     wd = tempfile.mkdtemp(prefix="short_", dir=os.environ.get("TMPDIR", "/workspace/work/cmp"))
     segs = []; th = random.choice(THEMES)
+    def seg(png, mp3, out, over=None, pad=0.15):
+        """png स्थिर; over दिया हो तो वह विकल्प दाएँ से फिसलकर आए (0.3 s), आवाज़ के साथ।"""
+        cmd = ["ffmpeg", "-y", "-loop", "1", "-i", png]
+        if over: cmd += ["-loop", "1", "-i", over]
+        cmd += ["-i", mp3]
+        ai = 2 if over else 1
+        fc = (f"[0:v][1:v]overlay=x='if(lt(t,0.3),W*(1-t/0.3),0)':y=0,format=yuv420p[v]" if over else "[0:v]format=yuv420p[v]")
+        tr = "silenceremove=start_periods=1:start_threshold=-45dB"   # TTS के आगे-पीछे की चुप्पी हटाओ
+        fc += f";[{ai}:a]{tr},areverse,{tr},areverse,apad=pad_dur={pad}[a]"
+        media.run(cmd + ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-shortest", "-r", "25", "-c:v", "libx264",
+                         "-preset", "veryfast", "-c:a", "aac", "-ar", "44100", "-ac", "2", out])
+        segs.append(out)
     for n, m in enumerate(qs, 1):
         a = int(m.get("answer_index", 0)) % 4; o = [str(x) for x in m["options"]]
         if progress: progress(f"🎬 सवाल {n}/{len(qs)} बन रहा है…")
-        for tag, ans, say in (("q", None, f"सवाल {n}. {m['question']} " + ". ".join(f"ऑप्शन {LETTERS[i]}, {o[i]}" for i in range(4))),
-                              ("a", a, f"सही उत्तर है ऑप्शन {LETTERS[a]}, {o[a]}.")):
-            png = card(subject, n, len(qs), m["question"], o, ans, f"{wd}/{tag}{n}.png", th)
-            mp3 = media.tts(say, f"{wd}/{tag}{n}.mp3", voice) or f"{wd}/{tag}{n}.mp3"
-            seg = f"{wd}/{tag}{n}.mp4"
-            media.run(["ffmpeg", "-y", "-loop", "1", "-i", png, "-i", mp3, "-af", "apad=pad_dur=" + ("1.5" if tag == "q" else "1"),
-                       "-shortest", "-r", "25", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-                       "-c:a", "aac", "-ar", "44100", "-ac", "2", seg])
-            segs.append(seg)
+        P = lambda tag: f"{wd}/{tag}{n}"
+        def say(tag, text): return media.tts(text, P(tag) + ".mp3", voice) or P(tag) + ".mp3"
+        card(subject, n, len(qs), m["question"], o, None, P("s0") + ".png", th, show=0)
+        seg(P("s0") + ".png", say("v0", f"सवाल {n}. {m['question']}"), P("g0") + ".mp4", pad=0.2)
+        for i in range(4):
+            card(subject, n, len(qs), m["question"], o, None, P(f"s{i}") + ".png", th, show=i)
+            card(subject, n, len(qs), m["question"], o, None, P(f"o{i}") + ".png", th, only=i)
+            seg(P(f"s{i}") + ".png", say(f"v{i+1}", f"ऑप्शन {LETTERS[i]}, {o[i]}"), P(f"g{i+1}") + ".mp4", over=P(f"o{i}") + ".png")
+        card(subject, n, len(qs), m["question"], o, a, P("ans") + ".png", th)
+        seg(P("ans") + ".png", say("va", f"सही उत्तर है ऑप्शन {LETTERS[a]}, {o[a]}."), P("ga") + ".mp4", pad=0.6)
     open(f"{wd}/list.txt", "w").write("".join(f"file '{s}'\n" for s in segs))
     out = f"{wd}/short.mp4"
     media.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", f"{wd}/list.txt", "-c", "copy", "-movflags", "+faststart", out])
