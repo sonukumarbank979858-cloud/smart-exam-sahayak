@@ -289,6 +289,33 @@ def yt_pick(chat, text):
     do_upload(chat, e)
     return True
 
+def yt_reply_upload(chat, rep):
+    """जिस वीडियो/Drive-लिंक संदेश पर reply करके 'upload' लिखा, वही वीडियो सीधे अपलोड (सूची नहीं)।"""
+    if not youtube.ready(): return send(chat, "YouTube अभी जुड़ा नहीं है (YT_* secrets नहीं मिले)।")
+    txt = rep.get("text") or rep.get("caption") or ""
+    did, title = vlib.drive_id_in(txt), vlib.title_from_reply(txt)
+    title = re.sub(r"\s*\((?:भाग|part)\s*\d+/\d+\)$", "", title).strip()[:100]
+    vobj = rep.get("video") or (rep.get("document") if str((rep.get("document") or {}).get("mime_type", "")).startswith("video") else None)
+    e = None
+    if did:
+        e = next((x for x in vlib.load() if x.get("drive_id") == did), None) or \
+            {"id": int(time.time() * 1000), "drive_id": did, "path": None, "title": "", "tags": [], "description": "", "shorts": "#shorts" in txt.lower(), "yt": None}
+    elif vobj:
+        if (vobj.get("file_size") or 0) > 20 * 1024 * 1024:
+            return send(chat, "यह वीडियो Telegram से उठाने के लिए बड़ा है (20 MB से ज़्यादा)। इसके ऊपर वाले 'Google Drive' लिंक वाले संदेश पर reply करके upload लिखिए।")
+        out = download(vobj["file_id"], f"/tmp/tg_{vobj.get('file_unique_id', int(time.time()))}.mp4")
+        e = {"id": int(time.time() * 1000), "drive_id": None, "path": out, "title": "", "tags": [], "description": "", "shorts": "#shorts" in txt.lower(), "yt": None}
+    else:
+        return yt_upload(chat)            # reply किसी वीडियो पर नहीं — सबसे नए 3 दिखाओ
+    if e.get("yt"):
+        return send(chat, f"यह वीडियो पहले ही YouTube पर डाल चुका हूँ: {e['yt']}")
+    if title and not e.get("title"): e["title"] = title
+    if not e.get("title"):
+        TITLE_WAIT[chat] = (time.time(), e)
+        return send(chat, "✏️ इस वीडियो का नाम मेरे पास नहीं है। YouTube शीर्षक लिखिए।")
+    if not e.get("description"): _meta_for(e, e["title"])
+    return do_upload(chat, e)
+
 def do_upload(chat, e):
     title = e.get("title") or "Smart Exam Academy"
     send(chat, f"⬆️ '{title}' YouTube पर डाल रहा हूँ… (बड़ा वीडियो हो तो कुछ मिनट लगेंगे)")
@@ -694,7 +721,8 @@ def handle(msg):
         return send(chat, "⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
     if re.match(r"^(/upload|upload|अपलोड|youtube upload|यूट्यूब अपलोड|यूट्यूब पर डालो|youtube par dalo)(\s*(करो|कर दो|karo|kar do|कीजिए))?$", text.strip(), re.I):
         rep = msg.get("reply_to_message") or {}
-        return yt_upload(chat, (rep.get("text") or rep.get("caption") or ""))
+        if rep: return yt_reply_upload(chat, rep)
+        return yt_upload(chat)
     m_news = re.match(r"^(?:/news|news|न्यूज़|न्यूज|समाचार|खबर|ख़बर)\s*(.*)$", text.strip(), re.I)
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")
