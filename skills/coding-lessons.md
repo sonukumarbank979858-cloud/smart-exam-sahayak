@@ -38,3 +38,17 @@ function checkForm(d) {
 //   msg.textContent = err.length ? err.join(", ") : "सब सही ✅"; };
 ```
 - आम गलती: input का value हमेशा string होता है — "21" > "3" false देता है; पहले Number() करो। और e.preventDefault() भूलने पर पेज reload हो जाता है।
+
+## दिन 3 (03-12-2026): Kotlin/Android — null safety (?. और ?:)
+- Kotlin में सामान्य type null नहीं हो सकता; null चाहिए तो `String?` लिखो। इससे NullPointerException compile-time पर ही पकड़ में आता है।
+- `?.` null हो तो आगे नहीं बढ़ता, `?:` (elvis) null पर default देता है।
+```kotlin
+fun main() {
+    val naam: String? = null
+    println(naam?.length ?: 0)          // 0
+    val shahar: String? = "Patna"
+    println(shahar?.uppercase() ?: "NA") // PATNA
+}
+```
+- Android में EditText का text/intent extras अक्सर null आते हैं — `?: ""` से default दो।
+- आम गलती: `!!` हर जगह लगाना — null पर app crash हो जाता है। `?.`, `?:` या `if (x != null)` इस्तेमाल करो।
