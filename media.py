@@ -220,6 +220,48 @@ def _gw_image(prompt, out):
     return None
 
 
+def badge(text, out):
+    """तस्वीर न मिले तो बेमेल फ़ोटो की जगह साफ़ कार्ड: सही उत्तर/शब्द बड़े अक्षरों में (हमेशा प्रश्न से मेल)।"""
+    import thumb
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (768, 768), "#0d2a6e"); d = ImageDraw.Draw(img)
+    for r, c in ((380, "#123a8f"), (300, "#1a4fb5")): d.ellipse((384 - r, 384 - r, 384 + r, 384 + r), fill=c)
+    words, lines, cur = str(text).split(), [], ""
+    for w in words:
+        if len(cur + " " + w) > 12 and cur: lines.append(cur); cur = w
+        else: cur = (cur + " " + w).strip()
+    if cur: lines.append(cur)
+    lines = lines[:3]
+    f = thumb.fit(d, max(lines, key=len), "hi", 560, 150, 60)
+    y = 384 - len(lines) * f.size * 0.65
+    for ln in lines:
+        thumb.ctext(img, 384, int(y), ln, f, "#ffeb3b", stroke=5, stroke_fill="#08163a"); y += f.size * 1.3
+    img.save(out, quality=92); return out
+
+
+def slide_label(s):
+    if s.get("kind") == "mcq": return "?"      # उत्तर पहले न दिखे
+    if s.get("kind") == "term": return s.get("hi") or s.get("en") or ""
+    return (s.get("heading") or "")[:30]
+
+
+def slide_subject(s):
+    """स्लाइड/प्रश्न से मेल खाती तस्वीर का English विषय। image_prompt English हो तो वही; वरना प्रश्न + सही उत्तर से AI बनाए।"""
+    p = str(s.get("image_prompt") or "")
+    if len(re.findall(r"[A-Za-z]", p)) >= 6: return p
+    txt = s.get("question") or s.get("heading") or ""
+    if s.get("kind") == "mcq": txt = "Question (picture its subject, do NOT reveal the answer): " + txt
+    elif s.get("kind") == "term": txt = f"{s.get('en','')} {s.get('hi','')}"
+    try:
+        import agent
+        out = agent.simple("Give ONLY a short English phrase (3-8 words) naming one concrete thing to picture for this exam slide, "
+                           f"e.g. 'Emperor Ashoka statue', 'human heart anatomy'. Slide: {txt}").strip().strip('"\'.')
+        out = re.sub(r"[^A-Za-z0-9 ,'-]", "", out.splitlines()[0])[:80]
+        if len(out) > 4: s["image_prompt"] = out; return out
+    except Exception: traceback.print_exc()
+    return "Indian education books"
+
+
 def _wiki_image(prompt, out):
     """विषय के Wikipedia पेज की मुख्य तस्वीर (random चार्ट नहीं)।"""
     q = " ".join(re.sub(r"[^A-Za-z0-9 ]", " ", prompt).split()[:5])
@@ -228,6 +270,12 @@ def _wiki_image(prompt, out):
                      params={"action": "query", "format": "json", "generator": "search", "gsrsearch": q, "gsrlimit": 3,
                              "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": 800}).json()
     pages = sorted((r.get("query", {}).get("pages", {}) or {}).values(), key=lambda p: p.get("index", 9))
+    stop = {"the", "of", "and", "a", "an", "in", "on", "with", "for", "to", "indian", "ancient", "statue", "illustration", "map", "image"}
+    want = [w for w in q.lower().split() if w not in stop and len(w) > 2]
+    def ok(pg):   # शीर्षक में विषय के ज़्यादातर शब्द हों, वरना बेमेल फ़ोटो (जैसे अभिनेता) आ जाती है
+        t = pg.get("title", "").lower()
+        return want and sum(w in t for w in want) >= max(1, (len(want) + 1) // 2)
+    pages = [p for p in pages if ok(p)][:1]
     for pg in pages:
         u = (pg.get("thumbnail") or {}).get("source", "")
         if u and not re.search(r"(chart|graph|plot|map|logo|flag|svg|table|diagram_of)", u, re.I):
@@ -235,13 +283,13 @@ def _wiki_image(prompt, out):
             if img.ok:
                 open(out + ".src", "wb").write(img.content)
                 run(["ffmpeg", "-y", "-i", out + ".src", "-vf",
-                     "scale=768:768:force_original_aspect_ratio=decrease,pad=768:768:(ow-iw)/2:(oh-ih)/2:white",
+                     "scale=768:768:force_original_aspect_ratio=increase,crop=768:768",
                      "-frames:v", "1", out])
                 return out
     return None
 
 
-def get_image(prompt, out, wiki=True):
+def get_image(prompt, out, wiki=True, wq=None, label=None):
     if re.search(r"[\u0900-\u097F]", prompt):     # हिंदी prompt से तस्वीर में बिगड़े अक्षर आते हैं
         prompt = re.sub(r"[\u0900-\u097F]+", " ", prompt).strip(" ,") or "education study books"
     key = prompt.strip().lower()
@@ -258,8 +306,11 @@ def get_image(prompt, out, wiki=True):
         except Exception: pass
     if not got and not wiki: return None
     if not got:
-        try: got = _wiki_image(prompt, out)
+        try: got = _wiki_image(wq or prompt, out)
         except Exception: got = None
+    if not got and label:
+        try: got = badge(label, out)
+        except Exception: traceback.print_exc()
     if not got:
         run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x1e88e5:s=768x768", "-frames:v", "1", out])
     _img_cache[key] = out
@@ -626,8 +677,9 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
 
     def pic(i):
         s = slides[i - 1]
-        src = get_image(s.get("image_prompt", s.get("heading", "")) + ", single subject isolated on plain dark navy blue background, centered",
-                        f"{wd}/p{i}.jpg")
+        base = slide_subject(s)
+        src = get_image(base + ", single subject isolated on plain dark navy blue background, centered",
+                        f"{wd}/p{i}.jpg", wq=base, label=slide_label(s))
         academy.ring_pic(src, f"{wd}/r{i}.png")
     need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
     if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")

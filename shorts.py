@@ -9,15 +9,15 @@ SW, SH = 1080, 1920
 
 def script(ai, topic):
     p = (f"हिंदी YouTube Shorts के लिए '{topic}' पर परीक्षा-उपयोगी सामग्री। JSON दो: "
-         '{"title": "छोटा आकर्षक शीर्षक (25 अक्षर तक)", "hook": "पहली पंक्ति जो दर्शक को रोके (जैसे: 90% छात्र ये गलत करते हैं!)", '
-         '"mcqs": [{"question": "", "options": ["", "", "", ""], "answer_letter": "A/B/C/D", "explain": ["एक पंक्ति व्याख्या"]}]} '
+         '{"topic_en": "topic in English, 2-5 words", "title": "छोटा आकर्षक शीर्षक (25 अक्षर तक)", "hook": "पहली पंक्ति जो दर्शक को रोके (जैसे: 90% छात्र ये गलत करते हैं!)", '
+         '"mcqs": [{"question": "", "options": ["", "", "", ""], "answer_letter": "A/B/C/D", "explain": ["एक पंक्ति व्याख्या"], "image_prompt": "English, 3-8 words: one concrete thing showing THIS question\'s subject, must not give away the answer"}]} '
          "ठीक 3 MCQ, तथ्य बिल्कुल सही, विकल्प छोटे।")
     d = ai(p, as_json=True)
     d = json.loads(d) if isinstance(d, str) else d
     title = d.get("title") or topic
     sl = [{"kind": "bullets", "part": "Shorts", "heading": d.get("hook") or title,
            "points": [f"{topic} : 3 सवाल", "जवाब कमेंट में लिखिए"], "narration": f"{d.get('hook','')} {topic} पर तीन सवाल। कितने सही कर पाएँगे?",
-           "image_prompt": f"{re.sub(r'[^A-Za-z ]', '', topic) or 'Indian exam'} study illustration, no text"}]
+           "image_prompt": f"{d.get('topic_en') or 'Indian history book'}, symbolic illustration, no text"}]
     for i, m in enumerate(d.get("mcqs", [])[:3], 1):
         sl.append(media._shape("mcq", m, i)); sl[-1]["part"] = "Shorts"; sl[-1]["no_countdown"] = True
     sl.append({"kind": "bullets", "part": "Shorts", "heading": "कितने सही हुए?", "points": ["कमेंट में स्कोर बताइए", "रोज़ ऐसे सवालों के लिए सब्सक्राइब करें"],
@@ -50,9 +50,105 @@ def vertical(src, title, out, wd):
     return out
 
 
-def make(ai, topic, progress=None):
-    sc = script(ai, topic)
-    src, full, wd = media.make_any_video(sc, style="slides", progress=progress)
-    out = vertical(src, sc["title"], f"{wd}/short.mp4", wd)
-    sc["video_full"] = out; sc["video_parts"] = [out]; sc["video_minutes"] = None
-    return out, sc, full
+LETTERS = ["A", "B", "C", "D"]
+import random
+# हर Short में अलग रूप: रंग, पट्टी, विकल्प-आकार, संरेखण बदलते हैं
+THEMES = [
+    {"g1": (30, 70, 215), "g2": (110, 40, 180), "band": "#ffd600", "bandt": "#1a237e", "opt": "#ffffff", "optt": "#1a237e", "ok": "#2ecc5b", "r": 36, "align": "c"},
+    {"g1": (10, 25, 60), "g2": (0, 90, 110), "band": "#00e5ff", "bandt": "#002b36", "opt": "#16324f", "optt": "#ffffff", "ok": "#00c853", "r": 70, "align": "l"},
+    {"g1": (120, 10, 40), "g2": (230, 80, 20), "band": "#ffffff", "bandt": "#b71c1c", "opt": "#fff3e0", "optt": "#4e1a00", "ok": "#1faa59", "r": 18, "align": "c"},
+    {"g1": (5, 70, 50), "g2": (10, 30, 80), "band": "#ffca28", "bandt": "#1b3a1b", "opt": "#e8f5e9", "optt": "#0d3b23", "ok": "#2ecc5b", "r": 50, "align": "l"},
+    {"g1": (40, 20, 70), "g2": (200, 30, 120), "band": "#ff4081", "bandt": "#ffffff", "opt": "#ffffff", "optt": "#311b92", "ok": "#00bfa5", "r": 75, "align": "c"},
+    {"g1": (15, 15, 20), "g2": (60, 60, 70), "band": "#ffd600", "bandt": "#111111", "opt": "#2b2b33", "optt": "#ffd600", "ok": "#43a047", "r": 12, "align": "l"},
+]
+
+
+def _hex(c):
+    c = c.lstrip("#"); return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def quiz_script(ai, topic):
+    p = (f"हिंदी YouTube Shorts क्विज़ '{topic}' पर। JSON दो: "
+         '{"subject": "विषय एक शब्द में (जैसे इतिहास, भूगोल, विज्ञान)", "title": "छोटा शीर्षक", '
+         '"mcqs": [{"question": "छोटा प्रश्न (60 अक्षर तक)", "options": ["", "", "", ""], "answer_index": 0}]} '
+         "ठीक 5 MCQ, तथ्य बिल्कुल सही (परीक्षा-स्तर), विकल्प छोटे (20 अक्षर तक), answer_index 0-3, सही उत्तर अलग-अलग स्थान पर।")
+    d = ai(p, as_json=True)
+    return json.loads(d) if isinstance(d, str) else d
+
+
+def card(subject, n, total, q, opts, ans, out, th=None):
+    th = th or THEMES[0]
+    """स्क्रीनशॉट वाला Shorts कार्ड: ग्रेडिएंट, लोगो, पीली पट्टी, प्रश्न, 4 विकल्प; ans दिया हो तो सही हरा।"""
+    img = Image.new("RGB", (SW, SH)); px = img.load()
+    for y in range(SH):
+        k = y / SH; c = tuple(int(a + (b - a) * k) for a, b in zip(th['g1'], th['g2']))
+        for x in range(SW): px[x, y] = c
+    d = ImageDraw.Draw(img)
+    lp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png")
+    if os.path.exists(lp):
+        lg = Image.open(lp).convert("RGBA"); lg.thumbnail((190, 190)); img.paste(lg, ((SW - lg.width) // 2, 110), lg)
+    f = thumb.fit(d, "स्मार्ट एग्ज़ाम एकेडमी", "hi", SW - 200, 64, 40)
+    thumb.ctext(img, SW // 2, 320, "स्मार्ट एग्ज़ाम एकेडमी", f, "#ffffff")
+    d.rounded_rectangle((60, 430, SW - 60, 530), min(th["r"], 50), fill=th["band"])
+    band = f"{subject}  |  सवाल {n}/{total}"
+    thumb.ctext(img, SW // 2, 448, band, thumb.fit(d, band, "hi", SW - 200, 56, 36), th["bandt"])
+    # प्रश्न, 2-3 पंक्तियों में
+    words, lines, cur = q.split(), [], ""
+    fq = thumb.fit(d, "अ" * 14, "hi", SW - 160, 70, 50)
+    for w in words:
+        if cur and d.textlength(cur + " " + w, font=fq) > SW - 140: lines.append(cur); cur = w
+        else: cur = (cur + " " + w).strip()
+    if cur: lines.append(cur)
+    y = 590
+    for ln in lines[:4]:
+        thumb.ctext(img, SW // 2, y, ln, fq, "#ffffff", stroke=3, stroke_fill="#000000"); y += int(fq.size * 1.35)
+    fo = thumb.fit(d, "(A) " + max(opts, key=len), "hi", SW - 220, 64, 36)
+    oy = max(940, y + 80)
+    for i, o in enumerate(opts[:4]):
+        box = (80, oy, SW - 80, oy + 140)
+        dim = ans is not None and i != ans
+        if ans is not None and i == ans:
+            d.rounded_rectangle(box, th["r"], fill=th["ok"], outline="#ffffff", width=6); col = "#ffffff"
+        else:
+            fc = _hex(th["opt"])
+            if dim: fc = tuple(int(v * 0.55 + 140 * 0.45) for v in fc)
+            d.rounded_rectangle(box, th["r"], fill=fc); col = ("#c3c7da" if sum(fc) < 380 else "#555a70") if dim else th["optt"]
+        txt = f"({LETTERS[i]}) {o}"
+        ty = oy + 70 - int(fo.size * 0.62)
+        if th["align"] == "l": d.text((130, ty), txt, font=fo, fill=col)
+        else: thumb.ctext(img, SW // 2, ty, txt, fo, col)
+        oy += 170
+    if ans is not None:
+        fh = thumb.fit(d, "सही उत्तर हरे रंग में", "hi", SW - 300, 64, 40)
+        thumb.ctext(img, SW // 2, oy + 20, "सही उत्तर हरे रंग में", fh, th["band"])
+    ff = thumb.fit(d, "पूरा वीडियो पेज पर | फ़ॉलो करें", "hi", SW - 300, 50, 32)
+    thumb.ctext(img, SW // 2, SH - 140, "पूरा वीडियो पेज पर | फ़ॉलो करें", ff, "#ffffff")
+    img.save(out); return out
+
+
+def make(ai, topic, progress=None, voice="arjun"):
+    import tempfile
+    d = quiz_script(ai, topic)
+    subject = (d.get("subject") or "सामान्य ज्ञान")[:14]
+    qs = [m for m in d.get("mcqs", []) if len(m.get("options", [])) == 4][:5]
+    wd = tempfile.mkdtemp(prefix="short_", dir=os.environ.get("TMPDIR", "/workspace/work/cmp"))
+    segs = []; th = random.choice(THEMES)
+    for n, m in enumerate(qs, 1):
+        a = int(m.get("answer_index", 0)) % 4; o = [str(x) for x in m["options"]]
+        if progress: progress(f"🎬 सवाल {n}/{len(qs)} बन रहा है…")
+        for tag, ans, say in (("q", None, f"सवाल {n}. {m['question']} " + ". ".join(f"ऑप्शन {LETTERS[i]}, {o[i]}" for i in range(4))),
+                              ("a", a, f"सही उत्तर है ऑप्शन {LETTERS[a]}, {o[a]}.")):
+            png = card(subject, n, len(qs), m["question"], o, ans, f"{wd}/{tag}{n}.png", th)
+            mp3 = media.tts(say, f"{wd}/{tag}{n}.mp3", voice) or f"{wd}/{tag}{n}.mp3"
+            seg = f"{wd}/{tag}{n}.mp4"
+            media.run(["ffmpeg", "-y", "-loop", "1", "-i", png, "-i", mp3, "-af", "apad=pad_dur=" + ("1.5" if tag == "q" else "1"),
+                       "-shortest", "-r", "25", "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-pix_fmt", "yuv420p",
+                       "-c:a", "aac", "-ar", "44100", "-ac", "2", seg])
+            segs.append(seg)
+    open(f"{wd}/list.txt", "w").write("".join(f"file '{s}'\n" for s in segs))
+    out = f"{wd}/short.mp4"
+    media.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", f"{wd}/list.txt", "-c", "copy", "-movflags", "+faststart", out])
+    sc = {"title": d.get("title") or topic, "part": "Shorts", "slides": [media._shape("mcq", {"question": m["question"], "options": m["options"],
+          "answer_letter": "ABCD"[int(m.get("answer_index", 0)) % 4]}, i) for i, m in enumerate(qs, 1)],
+          "video_full": out, "video_parts": [out], "video_minutes": None}
+    return out, sc, out
