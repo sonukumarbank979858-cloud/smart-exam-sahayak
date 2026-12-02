@@ -14,7 +14,8 @@ keywords: फ़ॉर्म, फॉर्म, form, आवेदन, apply, app
 - CAPTCHA: browser_captcha (फोटो + सवाल)। कभी अंदाज़ा नहीं।
 - OTP: "आपके मोबाइल पर आया OTP लिखिए" — ask_user।
 - Final Submit / Lock / Declaration: confirm में भरी जानकारी का साफ़ सार दो (नाम, जन्मतिथि, कोर्स, आदि), हाँ मिलने पर ही दबाओ।
-- भुगतान (Pay Now, Payment Gateway, UPI, Net Banking): वहीं रुको, screenshot भेजो, यूज़र को बताओ कि शुल्क वह खुद भरे। bot कभी भुगतान नहीं करता।
+- भुगतान (शुल्क): confirm में राशि और किसका शुल्क है बताओ। हाँ मिले तो Pay दबाओ, gateway में UPI / QR / Scan & Pay चुनो (card/netbanking नहीं)। gateway UPI ID माँगे तो ask_user से यूज़र की UPI ID पूछकर भरो। फिर payment_wait: QR और राशि यूज़र के Telegram पर जाती है, यूज़र अपने ऐप से PIN डालकर भरता है, साइट 'सफल' दिखाते ही काम आगे बढ़ता है। bot कभी PIN/कार्ड/बैंक नहीं भरता।
+- भुगतान के बाद: बचे क़दम पूरे करो, रसीद/acknowledgement/application print बटन हो तो browser_download, वरना page_pdf से A4 PDF भेजो (यूज़र प्रिंट निकाल लेगा)।
 - पासवर्ड, बैंक खाता संख्या, IFSC, कार्ड, CVV, UPI PIN: bot नहीं भरता। यूज़र को बताओ "यह हिस्सा आप साइट पर खुद भरिए"।
 
 ## अच्छी आदतें
