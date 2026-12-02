@@ -206,7 +206,12 @@ def steps(slide):
         for i, (_, say) in enumerate(pts, 1): S.append(({"n": i}, ("उत्तर — " if i == 1 else "") + say, 0.15))
         if rem: S.append(({"n": len(pts), "rem": 1}, "याद रखें — " + rem[1], 0.4))
     else:
-        S.append(({"n": len(pts)}, slide.get("narration", ""), 0.3))
+        if pts:
+            S.append(({"n": 0}, slide.get("narration") or slide.get("heading", ""), 0.2))
+            for i, (_, say) in enumerate(pts, 1): S.append(({"n": i}, say, 0.15))
+            if rem: S.append(({"n": len(pts), "rem": 1}, "याद रखें — " + rem[1], 0.4))
+        else:
+            S.append(({"n": 0}, slide.get("narration", ""), 0.3))
     return [x for x in S if x[1].strip()]
 
 
