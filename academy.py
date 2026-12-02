@@ -193,7 +193,8 @@ def steps(slide):
         opts = slide.get("options") or []
         S.append(({"o": 0}, f"प्रश्न {slide.get('qno', '')}। {slide.get('question', '')}", 0.2))
         for i, o in enumerate(opts[:4]): S.append(({"o": i + 1}, f"{'ABCD'[i]} — {clean_opt(o)}", 0.1))
-        S.append(({"o": 4}, "सोचिए… आपका उत्तर क्या है? तीन… दो… एक…", MCQ_THINK))   # सोचने का समय (चैनल शैली)
+        if not slide.get("no_countdown"):
+            S.append(({"o": 4}, "सोचिए… आपका उत्तर क्या है? तीन… दो… एक…", MCQ_THINK))   # सोचने का समय (चैनल शैली)
         L = slide.get("answer_letter", "")
         ai = "ABCD".find(L) if L else -1
         if ai >= 0 and ai < len(opts):

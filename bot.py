@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, requests
 import datetime as dt
-import media, jobs, gdrive, agent, notes, news
+import media, jobs, gdrive, agent, notes, news, shorts
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -365,6 +365,13 @@ def handle(msg):
         path, full, _wd = media.make_any_video(sc, style="slides", progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
         LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
         return deliver_video(chat, sc, path, f"🎬 {sc.get('title','')}"[:1000])
+    m_sh = re.match(r"^(?:/short|/shorts|short|shorts|शॉर्ट|शॉर्ट्स)\s+(.+)$", text.strip(), re.I)
+    if m_sh:
+        topic = m_sh.group(1).strip()
+        send(chat, f"📱 '{topic}' का Short बना रहा हूँ (लगभग 1 मिनट का, खड़ा वीडियो)…")
+        out, sc, full = shorts.make(gemini, topic)
+        LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
+        return send_file(chat, out, "sendVideo", "video", f"📱 {sc['title']} #Shorts"[:1000])
     m_news = re.match(r"^(?:/news|news|न्यूज़|न्यूज|समाचार|खबर|ख़बर)\s*(.*)$", text.strip(), re.I)
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")
