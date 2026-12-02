@@ -68,10 +68,13 @@ def latest(n=3, prefer_drive_id=None, prefer_title=""):
         try:
             for f in gdrive.list_videos(10):
                 if f["id"] in known: continue
-                ct = f.get("createdTime", "")[:16].replace("T", " ")
+                try:
+                    import datetime as _dt
+                    ct = (_dt.datetime.strptime(f.get("createdTime", "")[:16], "%Y-%m-%dT%H:%M") + _dt.timedelta(hours=5, minutes=30)).strftime("%d-%m-%Y %H:%M")
+                except Exception: ct = ""
                 name = re.sub(r"\.mp4$", "", f.get("name", ""))
                 lib.append({"id": abs(hash(f["id"])) % 10**12, "title": "" if name in ("video", "video_small") else name,
-                            "path": None, "drive_id": f["id"], "made": ct + " UTC", "created": f.get("createdTime", ""),
+                            "path": None, "drive_id": f["id"], "made": ct, "created": f.get("createdTime", ""),
                             "yt": None, "shorts": False, "tags": [], "description": ""})
                 known.add(f["id"])
         except Exception: traceback.print_exc()

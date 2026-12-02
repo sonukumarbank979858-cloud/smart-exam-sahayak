@@ -232,41 +232,79 @@ def yt_upload(chat, reply_text=""):
         rows.append(f"{k}. {t}\n   बना: {e.get('made','')}" + (" · ✅ पहले से YouTube पर" if e.get("yt") else ""))
     send(chat, "⬆️ कौन-सा वीडियो YouTube पर डालूँ? नंबर लिखिए (1/2/3), या 'रहने दो'।\n\n" + "\n".join(rows))
 
+TITLE_WAIT = {}   # chat -> (समय, वीडियो) — बिना नाम वाले वीडियो का शीर्षक पूछा है
+LAST_YT = {}      # chat -> आख़िरी अपलोड हुआ वीडियो (शीर्षक बदलने के लिए)
+
+def _meta_for(e, title):
+    try:
+        meta = media.youtube_meta(gemini, title, title)
+        e["title"] = title if title else (meta.get("title") or title)
+        e["description"] = (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip()
+        e["tags"] = meta.get("tags", [])
+    except Exception:
+        traceback.print_exc(); e["title"] = title
+
 def yt_pick(chat, text):
-    """UP_WAIT में से चुना हुआ वीडियो अपलोड। True लौटाता है अगर संदेश इसी का जवाब था।"""
+    """UP_WAIT / TITLE_WAIT का जवाब। True लौटाता है अगर संदेश इसी का था।"""
+    t = text.strip()
+    tw = TITLE_WAIT.get(chat)
+    if tw and time.time() - tw[0] < 1800:
+        TITLE_WAIT.pop(chat, None)
+        if t.lower() in ("रहने दो", "नहीं", "no", "cancel", "रद्द"):
+            send(chat, "ठीक है, कुछ अपलोड नहीं किया।"); return True
+        e = tw[1]; _meta_for(e, t[:100])
+        do_upload(chat, e); return True
+    m_t = re.match(r"^(?:शीर्षक|टाइटल|title|naam|नाम)\s*(?:बदलो|बदल दो|badlo|change)?\s*[:：-]?\s+(.{3,})$", t, re.I)
+    if m_t and not LAST_YT.get(chat):
+        for x in vlib.load():                       # रीस्टार्ट के बाद: लाइब्रेरी में आख़िरी अपलोड
+            if x.get("yt"):
+                x.setdefault("yt_id", re.split(r"[/=]", x["yt"])[-1]); LAST_YT[chat] = x; break
+    if m_t and LAST_YT.get(chat):
+        e = LAST_YT[chat]; _meta_for(e, m_t.group(1).strip()[:100])
+        try:
+            youtube.set_title(e["yt_id"], e["title"], e.get("description", ""), e.get("tags"))
+            vlib.update(e)
+            send(chat, f"✅ मैंने शीर्षक बदल दिया है: '{e['title']}'\n🔗 {e.get('yt')}")
+        except Exception as ex:
+            traceback.print_exc(); send(chat, f"⚠️ शीर्षक नहीं बदला: {str(ex)[:300]}")
+        return True
     w = UP_WAIT.get(chat)
     if not w: return False
     if time.time() - w[0] > 1800: UP_WAIT.pop(chat, None); return False   # 30 मिनट बाद सूची पुरानी
     items = w[1]
-    t = text.strip().lower()
-    if t in ("रहने दो", "नहीं", "no", "cancel", "रद्द"):
+    tl = t.lower()
+    if tl in ("रहने दो", "नहीं", "no", "cancel", "रद्द"):
         UP_WAIT.pop(chat, None); send(chat, "ठीक है, कुछ अपलोड नहीं किया।"); return True
-    m = re.match(r"^(?:अपलोड\s*|upload\s*)?([1-9१-९])$", t)
+    m = re.match(r"^(?:अपलोड\s*|upload\s*)?([1-9१-९])$", tl)
     if not m: return False
     k = int(m.group(1).translate(str.maketrans("१२३४५६७८९", "123456789")))
     if k > len(items): send(chat, f"1 से {len(items)} के बीच नंबर लिखिए।"); return True
     e = UP_WAIT.pop(chat)[1][k - 1]
-    title = e.get("title") or "Smart Exam Academy वीडियो"
+    if not e.get("title"):
+        TITLE_WAIT[chat] = (time.time(), e)
+        send(chat, f"✏️ इस वीडियो (बना: {e.get('made','')}) का नाम मेरे पास नहीं है। YouTube शीर्षक लिखिए, "
+                   "जैसे: भारतीय ज्ञान परंपरा, कला एवं संस्कृति | One Shot")
+        return True
+    if not e.get("description"): _meta_for(e, e["title"])
+    do_upload(chat, e)
+    return True
+
+def do_upload(chat, e):
+    title = e.get("title") or "Smart Exam Academy"
     send(chat, f"⬆️ '{title}' YouTube पर डाल रहा हूँ… (बड़ा वीडियो हो तो कुछ मिनट लगेंगे)")
     try:
         path = vlib.local_file(e)
-        if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।") or True
-        if not e.get("description"):
-            try:
-                meta = media.youtube_meta(gemini, title, title)
-                e["title"] = meta.get("title") or title
-                e["description"] = (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip()
-                e["tags"] = meta.get("tags", [])
-            except Exception: traceback.print_exc()
-        vid, link = youtube.upload(path, e.get("title") or title, e.get("description", ""), e.get("tags"), "private",
+        if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।")
+        vid, link = youtube.upload(path, title, e.get("description", ""), e.get("tags"), "private",
                                    vlib.local_thumb(e), e.get("shorts"))
-        e["yt"] = link
+        e["yt"], e["yt_id"] = link, vid
+        LAST_YT[chat] = e
         try: vlib.update(e)
         except Exception: traceback.print_exc()
-        send(chat, f"✅ मैंने अपलोड कर दिया है: '{e.get('title') or title}'\n🔗 {link}\n(अभी Private है — YouTube Studio में देखकर Public कर दीजिए।)")
+        send(chat, f"✅ मैंने अपलोड कर दिया है: '{title}'\n🔗 {link}\n(अभी Private है — YouTube Studio में देखकर Public कर दीजिए।)\n"
+                   "शीर्षक बदलना हो तो लिखिए: शीर्षक बदलो नया शीर्षक")
     except Exception as ex:
         traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
-    return True
 
 def remember_sc(chat, sc):
     """PDF नोट्स के लिए पिछले वीडियो की स्लाइड रखो (Drive पर भी, ताकि रीस्टार्ट के बाद मिले)।"""

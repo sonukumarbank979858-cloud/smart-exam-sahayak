@@ -45,3 +45,13 @@ def upload(path, title, description="", tags=None, privacy="private", thumb=None
             print("thumbnail err", e)   # नए चैनल पर custom thumbnail के लिए फ़ोन-verify चाहिए
     link = f"https://youtube.com/shorts/{vid}" if shorts else f"https://youtu.be/{vid}"
     return vid, link
+
+
+def set_title(vid, title, description="", tags=None):
+    """पहले से डाले वीडियो का शीर्षक/विवरण बदलो।"""
+    H = {"Authorization": f"Bearer {_access()}", "Content-Type": "application/json; charset=UTF-8"}
+    body = {"id": vid, "snippet": {"title": title[:100], "description": description[:4900], "tags": (tags or [])[:30],
+                                   "categoryId": "27", "defaultLanguage": "hi", "defaultAudioLanguage": "hi"}}
+    r = requests.put("https://www.googleapis.com/youtube/v3/videos?part=snippet", headers=H, data=json.dumps(body), timeout=60)
+    r.raise_for_status()
+    return True
