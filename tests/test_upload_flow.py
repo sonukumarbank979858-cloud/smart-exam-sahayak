@@ -44,7 +44,17 @@ class T(unittest.TestCase):
         self.assertIn("1. भारतीय ज्ञान परंपरा", SENT[-1])
         say("1")
         self.assertTrue(UPS[-1][0].endswith("OLDDRIVEID_aaaaaaaaaaaaaaa.mp4")); self.assertEqual(UPS[-1][2], "private")
+        # बिना नाम वाला पुराना वीडियो: शीर्षक पूछे, फिर उसी नाम से डाले
+        DRIVE["videos"].append({"id": "NONAMEID_cccccccccccccccccc", "name": "video.mp4", "createdTime": "2026-12-03T10:00:00Z"})
+        say("अपलोड"); self.assertIn("(बिना नाम का वीडियो)", SENT[-1])
+        say("1"); self.assertIn("शीर्षक लिखिए", SENT[-1]); n = len(UPS)
+        say("मानव रोग | One Shot"); self.assertEqual(UPS[-1][1], "मानव रोग | One Shot"); self.assertEqual(len(UPS), n + 1)
+        TITLES = []
+        bot.youtube.set_title = lambda vid, t, d="", tags=None: TITLES.append((vid, t)) or True
+        bot.LAST_YT.clear()
+        say("शीर्षक बदलो मानव रोग एवं स्वास्थ्य | One Shot")
+        self.assertEqual(TITLES[-1], ("VID", "मानव रोग एवं स्वास्थ्य | One Shot")); self.assertIn("शीर्षक बदल दिया", SENT[-1])
         self.assertNotIn(O, bot.UP_WAIT)     # सूची खत्म — अगला '2' अपलोड नहीं करेगा
-        self.assertFalse(bot.yt_pick(O, "2")); self.assertEqual(len(UPS), 2)
+        self.assertFalse(bot.yt_pick(O, "2")); self.assertEqual(len(UPS), 3)
 
 if __name__ == "__main__": unittest.main()
