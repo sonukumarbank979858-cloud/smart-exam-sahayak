@@ -1,7 +1,7 @@
 """YouTube पर वीडियो अपलोड (YouTube Data API v3, OAuth refresh token)।
 Secrets: YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN।
 Google की unverified ऐप से अपलोड पहले Private रहता है; Studio में Public करें।"""
-import os, json, requests
+import os, json, re, requests
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
@@ -18,13 +18,24 @@ def _access():
     return r.json()["access_token"]
 
 
-def upload(path, title, description="", tags=None, privacy="private", thumb=None, shorts=False):
-    """वीडियो अपलोड करके (video_id, link) लौटाता है।"""
+class ScopeError(Exception):
+    """refresh token में comments/analytics की अनुमति (youtube.force-ssl) नहीं है।"""
+
+
+def _get(url, params):
+    r = requests.get(url, headers={"Authorization": f"Bearer {_access()}"}, params=params, timeout=60)
+    if r.status_code == 403 and re.search(r"insufficient|scope", r.text, re.I): raise ScopeError(r.text[:200])
+    r.raise_for_status(); return r.json()
+
+
+def upload(path, title, description="", tags=None, privacy="private", thumb=None, shorts=False, publish_at=None):
+    """वीडियो अपलोड करके (video_id, link) लौटाता है। publish_at (RFC3339 UTC) हो तो Private अपलोड होकर उस समय Public होता है।"""
     tok = _access(); H = {"Authorization": f"Bearer {tok}"}
     if shorts and "#shorts" not in (title + description).lower(): description = (description + "\n#Shorts").strip()
     meta = {"snippet": {"title": title[:100], "description": description[:4900], "tags": (tags or [])[:30],
                         "categoryId": "27", "defaultLanguage": "hi", "defaultAudioLanguage": "hi"},
-            "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
+            "status": {"privacyStatus": "private" if publish_at else privacy, "selfDeclaredMadeForKids": False}}
+    if publish_at: meta["status"]["publishAt"] = publish_at
     size = os.path.getsize(path)
     r = requests.post("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
                       headers={**H, "Content-Type": "application/json; charset=UTF-8",
@@ -55,3 +66,50 @@ def set_title(vid, title, description="", tags=None):
     r = requests.put("https://www.googleapis.com/youtube/v3/videos?part=snippet", headers=H, data=json.dumps(body), timeout=60)
     r.raise_for_status()
     return True
+
+
+API = "https://www.googleapis.com/youtube/v3/"
+
+
+def my_channel():
+    """(channel_id, uploads_playlist_id, title, subscribers)"""
+    j = _get(API + "channels", {"part": "id,snippet,contentDetails,statistics", "mine": "true"})
+    c = j["items"][0]
+    return c["id"], c["contentDetails"]["relatedPlaylists"]["uploads"], c["snippet"]["title"], c["statistics"].get("subscriberCount", "?")
+
+
+def recent_videos(n=15):
+    """चैनल के नए वीडियो, आँकड़ों के साथ: [{id,title,published,views,likes,comments,privacy}]"""
+    _, up, _, _ = my_channel()
+    ids = [i["contentDetails"]["videoId"] for i in _get(API + "playlistItems", {"part": "contentDetails", "playlistId": up, "maxResults": min(n, 50)}).get("items", [])]
+    if not ids: return []
+    out = []
+    for v in _get(API + "videos", {"part": "snippet,statistics,status", "id": ",".join(ids)}).get("items", []):
+        st = v.get("statistics", {})
+        out.append({"id": v["id"], "title": v["snippet"]["title"], "published": v["snippet"]["publishedAt"],
+                    "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
+                    "comments": int(st.get("commentCount", 0)), "privacy": v.get("status", {}).get("privacyStatus", "")})
+    return out
+
+
+def new_comments(limit=30):
+    """चैनल के ताज़ा top-level comments जिनका जवाब अभी नहीं दिया: [{id,video,author,text,published}]"""
+    cid, _, _, _ = my_channel()
+    j = _get(API + "commentThreads", {"part": "snippet", "allThreadsRelatedToChannelId": cid, "maxResults": min(limit, 100),
+                                     "order": "time", "textFormat": "plainText"})
+    out = []
+    for t in j.get("items", []):
+        sn = t["snippet"]; top = sn["topLevelComment"]["snippet"]
+        if top.get("authorChannelId", {}).get("value") == cid: continue        # अपना comment
+        if sn.get("totalReplyCount", 0) > 0: continue                          # पहले से जवाब (मान लो)
+        out.append({"id": sn["topLevelComment"]["id"], "video": sn.get("videoId", ""), "author": top.get("authorDisplayName", ""),
+                    "text": top.get("textDisplay", "")[:500], "published": top.get("publishedAt", "")})
+    return out
+
+
+def reply(parent_id, text):
+    H = {"Authorization": f"Bearer {_access()}", "Content-Type": "application/json; charset=UTF-8"}
+    r = requests.post(API + "comments?part=snippet", headers=H, timeout=60,
+                      data=json.dumps({"snippet": {"parentId": parent_id, "textOriginal": text[:9000]}}))
+    if r.status_code == 403 and re.search(r"insufficient|scope", r.text, re.I): raise ScopeError(r.text[:200])
+    r.raise_for_status(); return r.json()["id"]

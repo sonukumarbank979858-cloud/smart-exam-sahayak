@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy
+import media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -34,6 +34,7 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /story टॉपिक | सीन — कहानी/डॉक्यूमेंट्री वीडियो (अशोक वाले वीडियो जैसा)\n"
         "• /oneshot अध्याय — पूरा वन-शॉट: हिंदी अर्थ + MCQ + लघु + दीर्घ प्रश्न (मानव रोग वाले जैसा)\n"
         "• /daily — रोज़ 12:10 PM का वीडियो: /daily list, /daily add टॉपिक, /daily off, /daily on, /daily now\n"
+        "• /auto — YouTube ऑटोपायलट: रोज़ का वीडियो अपने-आप अपलोड (तय समय पर Public), नए टॉपिक, comments के जवाब, हर रविवार रिपोर्ट\n"
         "• फ़ॉर्म के काग़ज़ (फ़ोटो के साथ caption में या पहले लिखकर):\n"
         "  फ़ोटो 20-50kb 200x230 · signature 10-20kb 140x60 · photo ssc · sign ssc · photo bpsc · photo ibps\n"
         "  pdf बनाओ (फिर फ़ोटो भेजिए, अंत में 'बस') · pdf छोटा 200kb · pdf जोड़ो (फिर PDF भेजिए, अंत में 'बस')\n"
@@ -177,7 +178,7 @@ def deliver_video(chat, sc, path, caption):
         send_file(chat, p, "sendVideo", "video", f"{caption} (भाग {k}/{len(parts)})"[:1000])
 
 
-def produce(chat, kind, topic, n=None):
+def produce(chat, kind, topic, n=None, auto=False):
     """kind: story | oneshot | slides. Makes video + thumbnail + YouTube text, sends to Telegram/Drive."""
     say = lambda t: send(chat, t)
     left = time_left_min()
@@ -206,11 +207,15 @@ def produce(chat, kind, topic, n=None):
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
+    e = None
     try:
-        vlib.add(sc.get("video_full") or path, meta.get("title") or title, fid, thumb=th, tags=meta.get("tags", []),
-                 description=(meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip())
+        e = vlib.add(sc.get("video_full") or path, meta.get("title") or title, fid, thumb=th, tags=meta.get("tags", []),
+                     description=(meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip())
     except Exception: traceback.print_exc()
-    say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड (मैं सबसे नए 3 वीडियो दिखाकर पूछूँगा)")
+    if auto and e and autopilot.state()["on"] and youtube.ready():
+        do_upload(chat, e, auto=True)          # ऑटोपायलट: बिना पूछे YouTube पर (तय समय पर Public)
+    else:
+        say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड (मैं सबसे नए 3 वीडियो दिखाकर पूछूँगा)")
     remember_sc(chat, sc)
     LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
 
@@ -316,19 +321,25 @@ def yt_reply_upload(chat, rep):
     if not e.get("description"): _meta_for(e, e["title"])
     return do_upload(chat, e)
 
-def do_upload(chat, e):
+def do_upload(chat, e, auto=False):
     title = e.get("title") or "Smart Exam Academy"
     send(chat, f"⬆️ '{title}' YouTube पर डाल रहा हूँ… (बड़ा वीडियो हो तो कुछ मिनट लगेंगे)")
     try:
         path = vlib.local_file(e)
         if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।")
-        vid, link = youtube.upload(path, title, e.get("description", ""), e.get("tags"), "private",
-                                   vlib.local_thumb(e), e.get("shorts"))
+        pa = autopilot.publish_at() if auto else None
+        kw = {"publish_at": pa[0]} if pa else {}
+        vid, link = youtube.upload(path, title, e.get("description", ""), e.get("tags"),
+                                   autopilot.state()["privacy"] if auto else "private",
+                                   vlib.local_thumb(e), e.get("shorts"), **kw)
         e["yt"], e["yt_id"] = link, vid
         LAST_YT[chat] = e
         try: vlib.update(e)
         except Exception: traceback.print_exc()
-        send(chat, f"✅ मैंने अपलोड कर दिया है: '{title}'\n🔗 {link}\n(अभी Private है — YouTube Studio में देखकर Public कर दीजिए।)\n"
+        when = (f"⏰ {pa[1]} IST पर अपने-आप Public होगा।" if pa else
+                ("अभी Private है — YouTube Studio में देखकर Public कर दीजिए।" if not auto or autopilot.state()["privacy"] == "private" else "Public डाला।"))
+        send(chat, f"✅ मैंने अपलोड कर दिया है: '{title}'\n🔗 {link}\n{when}\n"
+                   "(Google की unverified ऐप हो तो YouTube इसे Private ही रखता है — तब Studio में Public करना होगा।)\n"
                    "शीर्षक बदलना हो तो लिखिए: शीर्षक बदलो नया शीर्षक")
     except Exception as ex:
         traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
@@ -358,11 +369,16 @@ def daily_tick():
     today = now.strftime("%Y-%m-%d")
     if not st["on"] or st["last"] == today or now.strftime("%H:%M") < st["time"]: return
     if now.hour >= 20: return
+    if st["i"] >= len(st["topics"]):                  # टॉपिक ख़त्म: ताज़ा परीक्षाओं के हिसाब से नए खुद चुनो
+        new = autopilot.new_topics(agent.simple, agent.web_search, done=st["topics"])
+        if new:
+            st["topics"] += new; save_daily()
+            send(OWNER, "📚 नए टॉपिक चुने: " + ", ".join(new))
     topic = st["topics"][st["i"] % len(st["topics"])]
     st["last"], st["i"] = today, st["i"] + 1; save_daily()
     kind = "story" if st["i"] % 3 == 0 else "oneshot"
     send(OWNER, f"⏰ आज का वीडियो ({today}): {topic} — {'कहानी' if kind=='story' else 'वन-शॉट'}")
-    try: produce(OWNER, kind, topic)
+    try: produce(OWNER, kind, topic, auto=True)
     except Exception as e: traceback.print_exc(); send(OWNER, f"⚠️ आज का वीडियो नहीं बना: {e}")
 
 def video_wizard(chat):
@@ -604,6 +620,12 @@ def handle(msg):
         return send(chat, "माफ़ कीजिए, यह bot निजी है।")
     if text and yt_pick(chat, text):
         return
+    if text and autopilot.comments_cmd(send, chat, text):
+        return
+    if re.match(r"^/?(auto|ऑटो|autopilot)\b", text, re.I):
+        arg = re.sub(r"^/?(auto|ऑटो|autopilot)\s*", "", text, flags=re.I)
+        tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
+        return autopilot.command(send, chat, arg, agent.simple, agent.web_search, daily_state())
     if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
         m = agent.load_mem(); m["facts"].append(text.split(maxsplit=2)[-1]); agent.save_mem(m)
         return send(chat, "✅ याद कर लिया।")
@@ -854,6 +876,8 @@ def main():
         try: daily_tick()
         except Exception: traceback.print_exc()
         try: jobs.tick(send, OWNER)
+        except Exception: traceback.print_exc()
+        try: autopilot.comments_tick(send, OWNER, agent.simple); autopilot.report(send, OWNER, agent.simple)
         except Exception: traceback.print_exc()
 
 if __name__ == "__main__":
