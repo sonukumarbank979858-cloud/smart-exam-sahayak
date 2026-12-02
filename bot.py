@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import media, jobs, gdrive, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy
+import media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -65,15 +65,17 @@ def send_html(chat, text):
         if not r.get("ok"):
             send(chat, html.unescape(re.sub(r"<[^>]+>", "", p)))
 
-def send_file(chat, path, method, field, caption="", always_drive=False):
-    """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent."""
+def send_file(chat, path, method, field, caption="", always_drive=False, name=None):
+    """Telegram for files up to ~48 MB; bigger (or when asked) go to Google Drive and the link is sent.
+    Drive पर गई हो तो उसका file id लौटाता है (वीडियो लाइब्रेरी के लिए)।"""
     big = os.path.getsize(path) > 48 * 1024 * 1024
+    fid = None
     if gdrive.enabled() and (big or always_drive):
         send(chat, "☁️ Google Drive पर अपलोड कर रहा हूँ…")
         try:
-            fid, view, dl = gdrive.upload(path, mime="video/mp4" if path.endswith(".mp4") else "application/octet-stream")
+            fid, view, dl = gdrive.upload(path, name=name, mime="video/mp4" if path.endswith(".mp4") else "application/octet-stream")
             send(chat, f"{caption}\n📁 Google Drive: {view}\n⬇️ डाउनलोड: {dl}")
-            if big: return
+            if big: return fid
         except Exception as e:
             send(chat, f"⚠️ Drive अपलोड नहीं हुआ: {e}")
             if big: return
@@ -82,6 +84,11 @@ def send_file(chat, path, method, field, caption="", always_drive=False):
     if not r.get("ok"):
         with open(path, "rb") as f:
             tg("sendDocument", data={"chat_id": chat, "caption": caption[:1000]}, files={"document": (os.path.basename(path), f)})
+    return fid
+
+def vname(title):
+    t = re.sub(r'[\\/:*?"<>|\n]+', " ", title or "video").strip()[:90]
+    return (t or "video") + ".mp4"
 
 def download(file_id, out):
     fp = tg("getFile", data={"file_id": file_id})["result"]["file_path"]
@@ -158,13 +165,14 @@ def time_left_min():
 
 
 def deliver_video(chat, sc, path, caption):
+    """लौटाता है Drive file id (हो तो)।"""
     """पूरा वीडियो Drive पर (लिंक Telegram पर)। Drive न हो तो 48 MB के भागों में Telegram पर।"""
     mins = sc.get("video_minutes")
     if mins: send(chat, f"✅ वीडियो तैयार: {mins} मिनट, {media.OW}x{media.OH}")
     parts = sc.get("video_parts") or [path]
     if gdrive.enabled() or len(parts) == 1:
         return send_file(chat, sc.get("video_full") if gdrive.enabled() and sc.get("video_full") else path,
-                         "sendVideo", "video", caption, always_drive=True)
+                         "sendVideo", "video", caption, always_drive=True, name=vname(sc.get("title")))
     for k, p in enumerate(parts, 1):
         send_file(chat, p, "sendVideo", "video", f"{caption} (भाग {k}/{len(parts)})"[:1000])
 
@@ -189,7 +197,7 @@ def produce(chat, kind, topic, n=None):
     path, full, wd = media.make_any_video(sc, style=style, progress=say, shrink=not gdrive.enabled())
     title = sc.get("title", topic)
     say(f"⏱ बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे।")
-    deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
+    fid = deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
     th = None
     try:
         th = media.thumbnail_pro(gemini, topic, title, wd, kind)
@@ -198,10 +206,11 @@ def produce(chat, kind, topic, n=None):
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
-    LAST_UP[chat] = {"path": path, "title": meta.get("title") or title, "thumb": th, "shorts": False,
-                     "description": (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip(),
-                     "tags": meta.get("tags", [])}
-    say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
+    try:
+        vlib.add(sc.get("video_full") or path, meta.get("title") or title, fid, thumb=th, tags=meta.get("tags", []),
+                 description=(meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip())
+    except Exception: traceback.print_exc()
+    say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड (मैं सबसे नए 3 वीडियो दिखाकर पूछूँगा)")
     remember_sc(chat, sc)
     LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
 
@@ -209,17 +218,55 @@ LAST_SCRIPT = {}
 LAST_SC = {}
 LAST_UP = {}
 
-def yt_upload(chat):
-    """पिछला वीडियो/Short YouTube पर (पहले Private) — सिर्फ़ मालिक के कहने पर।"""
-    u = LAST_UP.get(chat)
+UP_WAIT = {}   # chat -> सूची, जिसमें से यूज़र नंबर चुनेगा
+
+def yt_upload(chat, reply_text=""):
+    """सबसे नए 3 वीडियो दिखाओ, यूज़र से पूछो कौन-सा डालना है (वीडियो याद रहते हैं — रीस्टार्ट के बाद भी)।"""
     if not youtube.ready(): return send(chat, "YouTube अभी जुड़ा नहीं है (YT_* secrets नहीं मिले)।")
-    if not u or not os.path.exists(u["path"]): return send(chat, "अपलोड के लिए कोई ताज़ा वीडियो नहीं मिला। पहले वीडियो या short बनवाइए।")
-    send(chat, "⬆️ YouTube पर अपलोड हो रहा है…")
+    items = vlib.latest(3, prefer_drive_id=vlib.drive_id_in(reply_text), prefer_title=vlib.title_from_reply(reply_text))
+    if not items: return send(chat, "अभी तक कोई वीडियो नहीं मिला। पहले वीडियो या short बनवाइए।")
+    UP_WAIT[chat] = (time.time(), items)
+    rows = []
+    for k, e in enumerate(items, 1):
+        t = e.get("title") or "(बिना नाम का वीडियो)"
+        rows.append(f"{k}. {t}\n   बना: {e.get('made','')}" + (" · ✅ पहले से YouTube पर" if e.get("yt") else ""))
+    send(chat, "⬆️ कौन-सा वीडियो YouTube पर डालूँ? नंबर लिखिए (1/2/3), या 'रहने दो'।\n\n" + "\n".join(rows))
+
+def yt_pick(chat, text):
+    """UP_WAIT में से चुना हुआ वीडियो अपलोड। True लौटाता है अगर संदेश इसी का जवाब था।"""
+    w = UP_WAIT.get(chat)
+    if not w: return False
+    if time.time() - w[0] > 1800: UP_WAIT.pop(chat, None); return False   # 30 मिनट बाद सूची पुरानी
+    items = w[1]
+    t = text.strip().lower()
+    if t in ("रहने दो", "नहीं", "no", "cancel", "रद्द"):
+        UP_WAIT.pop(chat, None); send(chat, "ठीक है, कुछ अपलोड नहीं किया।"); return True
+    m = re.match(r"^(?:अपलोड\s*|upload\s*)?([1-9१-९])$", t)
+    if not m: return False
+    k = int(m.group(1).translate(str.maketrans("१२३४५६७८९", "123456789")))
+    if k > len(items): send(chat, f"1 से {len(items)} के बीच नंबर लिखिए।"); return True
+    e = UP_WAIT.pop(chat)[1][k - 1]
+    title = e.get("title") or "Smart Exam Academy वीडियो"
+    send(chat, f"⬆️ '{title}' YouTube पर डाल रहा हूँ… (बड़ा वीडियो हो तो कुछ मिनट लगेंगे)")
     try:
-        vid, link = youtube.upload(u["path"], u["title"], u.get("description", ""), u.get("tags"), "private", u.get("thumb"), u.get("shorts"))
-        send(chat, f"✅ अपलोड हो गया (Private): {link}\nYouTube Studio में देखकर Public कर दीजिए।")
-    except Exception as e:
-        traceback.print_exc(); send(chat, f"अपलोड नहीं हुआ: {str(e)[:300]}")
+        path = vlib.local_file(e)
+        if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।") or True
+        if not e.get("description"):
+            try:
+                meta = media.youtube_meta(gemini, title, title)
+                e["title"] = meta.get("title") or title
+                e["description"] = (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip()
+                e["tags"] = meta.get("tags", [])
+            except Exception: traceback.print_exc()
+        vid, link = youtube.upload(path, e.get("title") or title, e.get("description", ""), e.get("tags"), "private",
+                                   vlib.local_thumb(e), e.get("shorts"))
+        e["yt"] = link
+        try: vlib.update(e)
+        except Exception: traceback.print_exc()
+        send(chat, f"✅ मैंने अपलोड कर दिया है: '{e.get('title') or title}'\n🔗 {link}\n(अभी Private है — YouTube Studio में देखकर Public कर दीजिए।)")
+    except Exception as ex:
+        traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
+    return True
 
 def remember_sc(chat, sc):
     """PDF नोट्स के लिए पिछले वीडियो की स्लाइड रखो (Drive पर भी, ताकि रीस्टार्ट के बाद मिले)।"""
@@ -489,6 +536,8 @@ def handle(msg):
         return send(chat, f"आपका ID: {uid}")
     if OWNER and uid != OWNER:
         return send(chat, "माफ़ कीजिए, यह bot निजी है।")
+    if text and yt_pick(chat, text):
+        return
     if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
         m = agent.load_mem(); m["facts"].append(text.split(maxsplit=2)[-1]); agent.save_mem(m)
         return send(chat, "✅ याद कर लिया।")
@@ -589,7 +638,10 @@ def handle(msg):
             sc = media.make_script(gemini, parts[0], min(n, 20))
         path, full, _wd = media.make_any_video(sc, style="slides", progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
         LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
-        return deliver_video(chat, sc, path, f"🎬 {sc.get('title','')}"[:1000])
+        fid = deliver_video(chat, sc, path, f"🎬 {sc.get('title','')}"[:1000])
+        try: vlib.add(sc.get("video_full") or path, sc.get("title", ""), fid)
+        except Exception: traceback.print_exc()
+        return
     m_sh = re.match(r"^(?:/short|/shorts|short|shorts|शॉर्ट|शॉर्ट्स)\s+(.+)$", text.strip(), re.I)
     if m_sh:
         topic = m_sh.group(1).strip()
@@ -598,10 +650,13 @@ def handle(msg):
         LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
         LAST_UP[chat] = {"path": out, "title": f"{sc['title']} #Shorts", "thumb": None, "shorts": True, "tags": [topic, "Smart Exam Academy", "GK Quiz"],
                          "description": f"{topic} पर 5 सवालों का क्विज़। कितने सही हुए? कमेंट में बताइए।\n#SmartExamAcademy #GKQuiz #Shorts"}
-        send_file(chat, out, "sendVideo", "video", f"📱 {sc['title']} #Shorts"[:1000])
+        fid = send_file(chat, out, "sendVideo", "video", f"📱 {sc['title']} #Shorts"[:1000], always_drive=True, name=vname(sc['title'] + " #Shorts"))
+        try: vlib.add(out, LAST_UP[chat]["title"], fid, LAST_UP[chat]["description"], LAST_UP[chat]["tags"], shorts=True)
+        except Exception: traceback.print_exc()
         return send(chat, "⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
-    if text.strip().lower() in ("/upload", "upload", "अपलोड", "अपलोड करो", "youtube upload", "यूट्यूब अपलोड"):
-        return yt_upload(chat)
+    if re.match(r"^(/upload|upload|अपलोड|youtube upload|यूट्यूब अपलोड|यूट्यूब पर डालो|youtube par dalo)(\s*(करो|कर दो|karo|kar do|कीजिए))?$", text.strip(), re.I):
+        rep = msg.get("reply_to_message") or {}
+        return yt_upload(chat, (rep.get("text") or rep.get("caption") or ""))
     m_news = re.match(r"^(?:/news|news|न्यूज़|न्यूज|समाचार|खबर|ख़बर)\s*(.*)$", text.strip(), re.I)
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")

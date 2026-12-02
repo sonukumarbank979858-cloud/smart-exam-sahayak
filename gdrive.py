@@ -83,3 +83,23 @@ def write_json(name, data):
         meta = {"name": name, "parents": [_folder_id(h)]}
         files = {"metadata": ("m", json.dumps(meta), "application/json"), "file": ("f", body, "application/json")}
         requests.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", headers=h, files=files, timeout=60)
+
+
+def list_videos(n=10):
+    """Drive फ़ोल्डर के सबसे नए mp4 (id, name, createdTime)।"""
+    h = {"Authorization": f"Bearer {_token()}"}
+    q = f"'{_folder_id(h)}' in parents and mimeType='video/mp4' and trashed=false"
+    r = requests.get("https://www.googleapis.com/drive/v3/files", headers=h, timeout=60,
+                     params={"q": q, "orderBy": "createdTime desc", "pageSize": n,
+                             "fields": "files(id,name,createdTime,size)"}).json()
+    return r.get("files", [])
+
+
+def download(fid, out):
+    """Drive फ़ाइल को डिस्क पर उतारो (बड़ी फ़ाइल भी, टुकड़ों में)।"""
+    h = {"Authorization": f"Bearer {_token()}"}
+    with requests.get(f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media", headers=h, stream=True, timeout=600) as r:
+        r.raise_for_status()
+        with open(out, "wb") as f:
+            for c in r.iter_content(8 * 1024 * 1024): f.write(c)
+    return out
