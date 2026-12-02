@@ -39,10 +39,9 @@ class T(unittest.TestCase):
         say("2")
         self.assertTrue(UPS[-1][1].startswith("ध्वनि")); self.assertIn("मैंने अपलोड कर दिया", SENT[-1])
         self.assertTrue(any(e.get("yt") for e in DRIVE["json"]["video_library.json"]))
-        # पुराना वीडियो (लाइब्रेरी से पहले का) reply करके
-        say("अपलोड", reply="🎬 भारतीय ज्ञान परंपरा, कला एवं संस्कृति | One Shot\n📁 Google Drive: https://drive.google.com/file/d/OLDDRIVEID_aaaaaaaaaaaaaaa/view")
-        self.assertIn("1. भारतीय ज्ञान परंपरा", SENT[-1])
-        say("1")
+        # पुराना वीडियो (लाइब्रेरी से पहले का) — उसके Drive-लिंक संदेश पर reply करके upload: सीधा अपलोड, उसी नाम से
+        say("upload", reply="🎬 भारतीय ज्ञान परंपरा, कला एवं संस्कृति | One Shot\n📁 Google Drive: https://drive.google.com/file/d/OLDDRIVEID_aaaaaaaaaaaaaaa/view")
+        self.assertEqual(UPS[-1][1], "भारतीय ज्ञान परंपरा, कला एवं संस्कृति | One Shot"); self.assertIn("मैंने अपलोड कर दिया", SENT[-1])
         self.assertTrue(UPS[-1][0].endswith("OLDDRIVEID_aaaaaaaaaaaaaaa.mp4")); self.assertEqual(UPS[-1][2], "private")
         # बिना नाम वाला पुराना वीडियो: शीर्षक पूछे, फिर उसी नाम से डाले
         DRIVE["videos"].append({"id": "NONAMEID_cccccccccccccccccc", "name": "video.mp4", "createdTime": "2026-12-03T10:00:00Z"})
