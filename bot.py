@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, requests
 import datetime as dt
-import media, jobs, gdrive, agent, notes, news, shorts
+import media, jobs, gdrive, agent, notes, news, shorts, youtube
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -181,6 +181,7 @@ def produce(chat, kind, topic, n=None):
     title = sc.get("title", topic)
     say(f"⏱ बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे।")
     deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
+    th = None
     try:
         th = media.thumbnail_pro(gemini, topic, title, wd, kind)
         with open(th, "rb") as f:
@@ -188,11 +189,28 @@ def produce(chat, kind, topic, n=None):
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
+    LAST_UP[chat] = {"path": path, "title": meta.get("title") or title, "thumb": th, "shorts": False,
+                     "description": (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip(),
+                     "tags": meta.get("tags", [])}
+    say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
     remember_sc(chat, sc)
     LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
 
 LAST_SCRIPT = {}
 LAST_SC = {}
+LAST_UP = {}
+
+def yt_upload(chat):
+    """पिछला वीडियो/Short YouTube पर (पहले Private) — सिर्फ़ मालिक के कहने पर।"""
+    u = LAST_UP.get(chat)
+    if not youtube.ready(): return send(chat, "YouTube अभी जुड़ा नहीं है (YT_* secrets नहीं मिले)।")
+    if not u or not os.path.exists(u["path"]): return send(chat, "अपलोड के लिए कोई ताज़ा वीडियो नहीं मिला। पहले वीडियो या short बनवाइए।")
+    send(chat, "⬆️ YouTube पर अपलोड हो रहा है…")
+    try:
+        vid, link = youtube.upload(u["path"], u["title"], u.get("description", ""), u.get("tags"), "private", u.get("thumb"), u.get("shorts"))
+        send(chat, f"✅ अपलोड हो गया (Private): {link}\nYouTube Studio में देखकर Public कर दीजिए।")
+    except Exception as e:
+        traceback.print_exc(); send(chat, f"अपलोड नहीं हुआ: {str(e)[:300]}")
 
 def remember_sc(chat, sc):
     """PDF नोट्स के लिए पिछले वीडियो की स्लाइड रखो (Drive पर भी, ताकि रीस्टार्ट के बाद मिले)।"""
@@ -371,7 +389,12 @@ def handle(msg):
         send(chat, f"📱 '{topic}' का Short बना रहा हूँ (लगभग 1 मिनट का, खड़ा वीडियो)…")
         out, sc, full = shorts.make(gemini, topic)
         LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
-        return send_file(chat, out, "sendVideo", "video", f"📱 {sc['title']} #Shorts"[:1000])
+        LAST_UP[chat] = {"path": out, "title": f"{sc['title']} #Shorts", "thumb": None, "shorts": True, "tags": [topic, "Smart Exam Academy", "GK Quiz"],
+                         "description": f"{topic} पर 5 सवालों का क्विज़। कितने सही हुए? कमेंट में बताइए।\n#SmartExamAcademy #GKQuiz #Shorts"}
+        send_file(chat, out, "sendVideo", "video", f"📱 {sc['title']} #Shorts"[:1000])
+        return send(chat, "⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
+    if text.strip().lower() in ("/upload", "upload", "अपलोड", "अपलोड करो", "youtube upload", "यूट्यूब अपलोड"):
+        return yt_upload(chat)
     m_news = re.match(r"^(?:/news|news|न्यूज़|न्यूज|समाचार|खबर|ख़बर)\s*(.*)$", text.strip(), re.I)
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")
