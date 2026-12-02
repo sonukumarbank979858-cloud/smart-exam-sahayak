@@ -570,7 +570,8 @@ def rtps_handle(chat, text):
 FORM_TASK = ("[फ़ॉर्म भरने का काम — skills/form-filling.md के नियम मानो]\n"
              "साइट: {url}\nकाम: {what}\n"
              "क़दम: 1) browser_open 2) browser_view + browser_missing 3) इस पेज की ज़रूरी जानकारी एक साथ ask_user से पूछो "
-             "4) भरो 5) captcha पर browser_captcha, OTP पर ask_user 6) final submit से पहले confirm 7) भुगतान/पासवर्ड/बैंक पर रुककर यूज़र को सौंपो। "
+             "4) भरो 5) captcha पर browser_captcha, OTP पर ask_user 6) final submit से पहले confirm 7) शुल्क आए तो confirm में राशि बताकर हाँ लो, UPI/QR चुनो, payment_wait (यूज़र अपने ऐप से भरेगा); पासवर्ड/बैंक/PIN यूज़र खुद। "
+             "9) अंत में रसीद/फ़ॉर्म browser_download या page_pdf से PDF भेजो। "
              "8) फ़ोटो/हस्ताक्षर/PDF अपलोड वाले field पर: पेज पर लिखा आकार (KB, px, JPG/PDF) यूज़र को बताओ, ask_user से फ़ाइल माँगो, "
              "आकार ग़लत हो तो doc_resize/pdf_shrink से ठीक करो, फिर browser_upload (system अपलोड से पहले यूज़र की हाँ लेगा)।")
 
@@ -588,7 +589,7 @@ def form_task(chat, arg, msg=None):
     if not what:
         what, _ = io.ask("📝 कौन-सा फ़ॉर्म? (जैसे: post-matric scholarship नया आवेदन / B.A. admission / job आवेदन)", wait=600)
     url = url.split()[0]
-    send(chat, "✅ शुरू कर रहा हूँ। हर ज़रूरी जानकारी आपसे पूछूँगा; captcha/OTP/final submit पर रुकूँगा। बीच में रोकना हो तो 'रोको' लिखिए।")
+    send(chat, "✅ शुरू कर रहा हूँ। हर ज़रूरी जानकारी आपसे पूछूँगा; captcha/OTP/final submit पर रुकूँगा। शुल्क आया तो QR/UPI आपको भेजूँगा, आप भरेंगे, फिर मैं आगे बढ़कर रसीद का PDF भेजूँगा। बीच में रोकना हो तो 'रोको' लिखिए।")
     tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
     return send_html(chat, agent.run(io, FORM_TASK.format(url=url, what=what.strip() or "जो फ़ॉर्म पेज पर है"), chat, max_steps=60))
 
@@ -805,6 +806,16 @@ class IO:
                     nm = f"photo_{int(time.time())}.jpg"; files[nm] = download(m["photo"][-1]["file_id"], "/tmp/" + nm)
                 return (m.get("text") or m.get("caption") or ""), files
         return "(यूज़र ने 15 मिनट में जवाब नहीं दिया — काम रोक दो)", {}
+    def peek(self, wait=8):
+        """भुगतान के इंतज़ार में: wait सेकंड में कोई संदेश आया तो उसका text, वरना None।"""
+        global OFFSET
+        r = tg("getUpdates", data={"timeout": wait, "offset": OFFSET})
+        for u in r.get("result", []):
+            OFFSET = u["update_id"] + 1
+            m = u.get("message") or {}
+            if m.get("chat", {}).get("id") == self.chat:
+                return m.get("text") or m.get("caption") or ""
+        return None
 
 
 OFFSET = None

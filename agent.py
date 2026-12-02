@@ -293,13 +293,16 @@ TOOLS_DOC = """उपलब्ध tools (args JSON में):
 - browser_fill {"id": 3, "value": "..."} : किसी field में लिखना
 - browser_select {"id": 4, "option": "..."} : dropdown में विकल्प चुनना
 - browser_check {"id": 6, "on": true} : checkbox/radio टिक करना या हटाना
-- browser_click {"id": 7} : बटन/लिंक दबाना (final/submit पर पहले confirm ज़रूरी; भुगतान बटन bot नहीं दबाता)
+- browser_click {"id": 7} : बटन/लिंक दबाना (final/submit और भुगतान बटन से पहले confirm ज़रूरी)
 - browser_missing {} : पेज के खाली ज़रूरी (*) fields की सूची — इन्हें एक साथ ask_user से पूछो
 - browser_captcha {} : captcha की फोटो यूज़र को भेजकर उससे कोड पूछना (जवाब मिलेगा, फिर browser_fill करो)
 - browser_upload {"id": 5, "file": "user_file_name"} : यूज़र की भेजी फ़ाइल अपलोड करना (system पहले यूज़र से हाँ लेता है)
 - doc_resize {"file": "user_file_name", "spec": "photo 20-50kb 200x230"} : फ़ोटो/हस्ताक्षर को साइट के माँगे KB/px में बदलना (spec में photo या signature, KB सीमा, px; या 'photo ssc' जैसे preset)। नई फ़ाइल यूज़र को भी जाती है।
 - pdf_shrink {"file": "user_file_name.pdf", "kb": 200} : PDF को KB सीमा से छोटा करना
 - browser_screenshot {"caption": "..."} : पेज की फोटो यूज़र को भेजना
+- payment_wait {} : भुगतान पेज पर QR/UPI दिखे (या UPI ID डालकर request भेजी हो) तब: QR और राशि यूज़र को भेजकर उसके भुगतान का इंतज़ार, सफल/असफल पहचानना
+- page_pdf {"name": "receipt.pdf", "caption": "..."} : खुले पेज (रसीद/भरा फ़ॉर्म/acknowledgement) का A4 PDF बनाकर यूज़र को भेजना — प्रिंट के लिए
+- browser_download {"id": 9} : "Download/Print Receipt/Application" वाला बटन दबाकर साइट की फ़ाइल यूज़र को भेजना
 - ask_user {"question": "..."} : यूज़र से कोई जानकारी पूछना (नाम, पता, OTP, captcha आदि) और उसका जवाब पाना
 - confirm {"summary": "..."} : final submit/payment से पहले यूज़र से हाँ/ना लेना (ज़रूरी)
 - mcq_pdf {"subject": "...", "topic": "...", "n": 25} : MCQ PDF बनाकर भेजना
@@ -325,8 +328,10 @@ SYSTEM = """तुम "Smart Exam Sahayak" हो — Sonu Kumar (Smart Exam Aca
 - पहले साइट खोलो, browser_view से fields देखो, browser_missing से खाली ज़रूरी fields निकालो, फिर एक-एक भरो।
 - यूज़र की निजी जानकारी (नाम, जन्मतिथि, पता, मोबाइल, आधार आदि) कभी अपने से मत बनाओ — याद में हो तो उपयोग करो, वरना ask_user से पूछो। इस पेज की सब ज़रूरी चीज़ें एक ही सवाल में (गिनती वाली सूची) पूछो। जो यूज़र ने नहीं बताया, वह field मत भरो — system उसे रोक देगा।
 - captcha आए तो browser_captcha; OTP आए तो ask_user से OTP पूछो। captcha/OTP कभी अंदाज़े से मत भरो।
-- पासवर्ड, बैंक खाता, IFSC, कार्ड, CVV, UPI/PIN वाले fields bot नहीं भरता: यूज़र को बताओ कि वह हिस्सा वह खुद साइट पर भरे।
-- Final submit/lock/declaration से पहले confirm से हाँ लो (भरी हुई जानकारी का सार दो)। भुगतान (Pay/Payment gateway) तक पहुँचो तो वहीं रुक जाओ और यूज़र को बताओ — भुगतान bot कभी नहीं करता।
+- पासवर्ड, बैंक खाता, IFSC, कार्ड, CVV, UPI PIN वाले fields bot नहीं भरता: यूज़र को बताओ कि वह हिस्सा वह खुद साइट पर भरे।
+- Final submit/lock/declaration से पहले confirm से हाँ लो (भरी हुई जानकारी का सार दो)।
+- शुल्क (fee) आए: confirm में राशि और किस चीज़ का शुल्क है बताओ ("₹500 आवेदन शुल्क — भुगतान पेज खोलूँ? पैसे आप अपने UPI ऐप से देंगे")। हाँ मिले तो Pay बटन दबाओ, gateway में UPI / QR / "Scan & Pay" विकल्प चुनो (card/netbanking नहीं), फिर payment_wait। अगर gateway UPI ID माँगे तो ask_user से यूज़र की UPI ID (जैसे 98xxxx@ybl) पूछकर भरो, Verify/Pay दबाओ, फिर payment_wait। पैसे सिर्फ़ यूज़र अपने ऐप में PIN डालकर देता है — bot कभी PIN/कार्ड/बैंक नहीं भरता।
+- payment_wait 'सफल' बताए तो आगे बढ़ो: बचे क़दम पूरे करो, रसीद/acknowledgement/application print का बटन हो तो browser_download, वरना page_pdf से PDF भेजो, और final में आवेदन/registration संख्या व transaction id लिखो।
 - हर क़दम के बाद नतीजा देखकर अगला क़दम तय करो। अंत में आवेदन संख्या/registration no. हो तो final जवाब में ज़रूर लिखो।
 
 {tools}
@@ -418,6 +423,61 @@ def from_user(value, said):
     return bool(words) and all(w in said.lower() for w in words)
 
 
+DONE_RE = re.compile(r"^\s*(हो ?गया|हो गई|done|paid|ho ?gaya|kar ?diya|कर दिया|भर दिया|payment done)", re.I)
+NEWQR_RE = re.compile(r"नया|new|qr|क्यूआर|फिर से|dobara|दोबारा", re.I)
+
+
+def pay_wait(io, browser, wait=900, tick=8):
+    """QR/राशि यूज़र को भेजो; पेज पर सफलता देखते रहो या यूज़र 'हो गया' लिखे। लौटाता है: 'सफल…' / 'असफल…' / 'STOP' / 'समय…'."""
+    info = browser.pay_info()
+    msg = "💳 भुगतान करना है" + (f": ₹{info['amount']}" if info["amount"] else "") + "\n"
+    if info["qr_found"]:
+        msg += "📷 इस QR को PhonePe / Google Pay / Paytm / किसी भी UPI ऐप से स्कैन करके भुगतान कीजिए।"
+    else:
+        msg += "📲 अपने UPI ऐप में आया request (या ऊपर पेज पर दिखा तरीका) खोलकर PIN डालकर भुगतान कीजिए।"
+    if info["upi"]: msg += f"\nUPI लिंक: {info['upi']}"
+    msg += "\n\nPIN सिर्फ़ अपने ऐप में डालिए, मुझे कभी मत भेजिए। भुगतान होते ही मैं अपने-आप आगे बढ़ूँगा (या 'हो गया' लिखिए)। नया QR चाहिए तो 'नया QR', रोकना हो तो 'रोको'।"
+    try: io.photo(info["shot"], "💳 भुगतान QR / पेज")
+    except Exception: pass
+    io.send(msg)
+    end = time.time() + wait; told_done = False
+    while time.time() < end:
+        st = browser.pay_status()
+        if st == "success" or (st == "" and told_done and _recheck(browser)):
+            try: io.photo(browser.screenshot(full=True), "✅ भुगतान सफल")
+            except Exception: pass
+            io.send("✅ भुगतान सफल! अब आगे का काम कर रहा हूँ…")
+            return "सफल: साइट ने भुगतान सफल बताया।\n" + browser.view()[:4000] + "\nअब बचे क़दम पूरे करो, फिर रसीद/फ़ॉर्म browser_download या page_pdf से भेजो।"
+        if st == "failed":
+            try: io.photo(browser.screenshot(), "❌ भुगतान असफल")
+            except Exception: pass
+            io.send("❌ साइट भुगतान असफल बता रही है। अगर पैसे कटे हैं तो घबराइए नहीं, आम तौर पर 3-7 दिन में वापस आते हैं।")
+            return "असफल: साइट ने भुगतान असफल बताया। यूज़र से ask_user में पूछो कि दोबारा कोशिश करें या रुकें।\n" + browser.view()[:3000]
+        got = io.peek(tick) if hasattr(io, "peek") else None
+        if got is None: continue
+        if STOP_RE.search(got): return "STOP"
+        if DONE_RE.search(got):
+            told_done = True; io.send("⏳ जाँच रहा हूँ कि साइट पर भुगतान दर्ज हुआ या नहीं…"); continue
+        if NEWQR_RE.search(got):
+            info = browser.pay_info()
+            try: io.photo(info["shot"], "💳 नया QR / पेज")
+            except Exception: pass
+    if told_done:
+        try: io.photo(browser.screenshot(full=True), "⚠ भुगतान अभी पक्का नहीं दिखा")
+        except Exception: pass
+        return "समय: यूज़र ने 'हो गया' कहा पर साइट पर सफलता का संदेश नहीं मिला। browser_view से पेज देखो; रसीद/status का बटन हो तो देखो, वरना यूज़र को बताओ।"
+    return "समय: 15 मिनट में भुगतान नहीं हुआ। यूज़र से ask_user में पूछो कि आगे क्या करें।"
+
+
+def _recheck(browser):
+    """यूज़र 'हो गया' कहे तो gateway अक्सर 'Check status'/'Continue' माँगता है — पेज ताज़ा करके दोबारा देखो।"""
+    try:
+        p = browser.page(); browser._settle(p)
+        return browser.pay_status() == "success"
+    except Exception:
+        return False
+
+
 def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
     """Think -> use a tool -> look at result -> ... -> final answer. io gives send/photo/doc/ask."""
     import browser, media
@@ -437,6 +497,7 @@ def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
         user_text = f"[यूज़र ने फोटो भेजी। फोटो में: {desc}]\n{user_text or 'इस फोटो के बारे में मदद करो।'}"
     msgs = [{"role": "system", "content": sysmsg}] + hist[-12:] + [{"role": "user", "content": user_text}]
     approved = searched = tested = False
+    pay_ok = False                                # यूज़र ने शुल्क की हाँ दी — gateway के क़दम (UPI चुनो, QR दिखाओ) बिना बार-बार पूछे
     fixes = 0
     final = None
     said = user_text + "\n" + facts           # यूज़र ने जो-जो बताया (फ़ॉर्म भरने की जाँच के लिए)
@@ -487,6 +548,8 @@ def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
                 k = browser.kind_of(browser.info(a["id"])); val = str(a.get("value", ""))
                 if k == "secret":
                     res = "⛔ यह पासवर्ड/बैंक/कार्ड वाला field है — bot इसे नहीं भरता। यूज़र को बताओ कि यह वह खुद भरे; बाकी काम जारी रखो।"
+                elif k == "upi_id" and not (re.match(r"^[\w.\-]{2,}@[a-zA-Z]{2,}$", val.strip()) and _norm(val) in _norm(said)):
+                    res = "⛔ UPI ID यूज़र से पूछो (ask_user: 'आपकी UPI ID क्या है? जैसे 98xxxxxxxx@ybl'), फिर वही भरो।"
                 elif k in ("captcha", "otp") and (not val or _norm(val) not in _norm(codes)):
                     res = f"⛔ {k.upper()} अंदाज़े से नहीं भरते। " + ("browser_captcha करो।" if k == "captcha" else "ask_user से OTP पूछो।")
                 elif k == "field" and not from_user(val, said):
@@ -511,15 +574,16 @@ def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
             elif tool == "browser_click":
                 el = browser.info(a["id"]); k = browser.kind_of(el)
                 label = browser.click_text(a["id"])
-                if k == "payment":
-                    res = "⛔ यह भुगतान बटन है। bot भुगतान नहीं करता — रुक जाओ और final में यूज़र को बताओ कि भुगतान वह खुद करे (screenshot भेज दो)।"
-                elif (k == "submit" or SUBMIT_WORDS.search(label)) and not approved:
+                if k == "payment" and not (approved or pay_ok):
+                    res = "रुको: यह भुगतान बटन है। पहले confirm से यूज़र को शुल्क की राशि और किसका शुल्क है बताकर हाँ लो (पैसे वह अपने UPI ऐप से देगा)।"
+                elif (k == "submit" or SUBMIT_WORDS.search(label)) and not (approved or pay_ok):
                     res = "रुको: यह final/submit बटन है। पहले confirm tool से यूज़र की हाँ लो।"
                 else:
                     before = browser.page().url
                     browser.ALLOW_CONFIRM = approved
                     try: res = browser.click(a["id"])
                     finally: browser.ALLOW_CONFIRM = False
+                    if approved and (k == "payment" or browser.alerts().count("payment")): pay_ok = True
                     approved = False
                     if browser.changed_page(before) or k == "submit":
                         try: io.photo(browser.screenshot(), "📸 " + (label[:60] or "अगला पेज"))
@@ -566,6 +630,20 @@ def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
                     res = f"तैयार: {os.path.basename(out)} — {kb} KB, लक्ष्य पूरा={ok}"
             elif tool == "browser_screenshot":
                 io.photo(browser.screenshot(), a.get("caption", "")); res = "फोटो भेज दी"
+            elif tool == "payment_wait":
+                r = pay_wait(io, browser)
+                if r.startswith("STOP"):
+                    final = "ठीक है, भुगतान वाला काम रोक दिया। फ़ॉर्म आगे नहीं बढ़ा है।"; break
+                if r.startswith("सफल"): pay_ok = False
+                res = r
+            elif tool == "page_pdf":
+                nm = re.sub(r"[^\w.\-]+", "_", a.get("name") or "form.pdf")
+                if not nm.lower().endswith(".pdf"): nm += ".pdf"
+                path = browser.page_pdf("/tmp/" + nm)
+                io.doc(path, a.get("caption") or "🖨 प्रिंट के लिए PDF"); res = "PDF यूज़र को भेज दिया"
+            elif tool == "browser_download":
+                path = browser.download(a["id"])
+                io.doc(path, "🖨 " + os.path.basename(path)); res = f"फ़ाइल '{os.path.basename(path)}' यूज़र को भेज दी"
             elif tool == "ask_user":
                 ans, newfiles = io.ask(a["question"])
                 files.update(newfiles); said += "\n" + ans

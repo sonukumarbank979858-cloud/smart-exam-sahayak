@@ -49,6 +49,8 @@ TAG_JS = r"""
 # field का प्रकार पहचानना (label + id/name/class से)
 CAPTCHA_RE = re.compile(r"captcha|kaptcha|securimage|verification code|security code|कैप्चा|सुरक्षा कोड|image code|enter (the )?code shown", re.I)
 OTP_RE = re.compile(r"\botp\b|one.?time|ओटीपी|verification otp|mobile code|sms code", re.I)
+UPI_ID_RE = re.compile(r"\bvpa\b|upi ?id|virtual payment address|upi address|यूपीआई आईडी|upi handle", re.I)
+PIN_RE = re.compile(r"\bpin\b(?!\s*code)|\bm-?pin\b|पिन(?!\s*कोड)", re.I)
 SECRET_RE = re.compile(r"password|passwd|\bpwd\b|पासवर्ड|\bpin\b(?!\s*code)|\bm-?pin\b|\bupi\b|\bcvv\b|\bcvc\b|card ?number|"
                        r"debit card|credit card|\batm\b|account ?(no|number)|a/?c ?no|खाता ?(सं|न)|bank ?account|net ?banking|\bifsc\b|"
                        r"बैंक खाता|यूपीआई", re.I)
@@ -60,7 +62,9 @@ SUBMIT_RE = re.compile(r"submit|final|confirm|lock|declare|सबमिट|ज�
 def kind_of(e):
     """captcha | otp | secret | payment | submit | field | button"""
     words = " ".join(str(e.get(k, "")) for k in ("label", "text", "hint"))
-    if e.get("type") == "password" or SECRET_RE.search(words): return "secret"
+    if e.get("type") == "password" or PIN_RE.search(words): return "secret"
+    if e.get("text") is None and UPI_ID_RE.search(words): return "upi_id"    # UPI ID (जैसे 98xxxx@ybl) — PIN नहीं
+    if e.get("text") is None and e.get("type") != "submit" and SECRET_RE.search(words): return "secret"   # बटन (जैसे "UPI") secret नहीं
     if CAPTCHA_RE.search(words): return "captcha"
     if OTP_RE.search(words): return "otp"
     if e.get("text") is not None or e.get("type") == "submit":
@@ -122,7 +126,7 @@ def describe(els):
         if e.get("locked"): d += " (बंद)"
         if k != "field" and k != "button":
             d += {"captcha": " ⚠CAPTCHA", "otp": " ⚠OTP", "secret": " ⛔पासवर्ड/बैंक-यूज़र खुद भरे",
-                  "payment": " ⛔भुगतान", "submit": " ⚠FINAL/SUBMIT-पहले confirm"}[k]
+                  "payment": " 💳भुगतान-पहले confirm (शुल्क बताकर)", "upi_id": " 💳UPI ID-यूज़र से पूछकर", "submit": " ⚠FINAL/SUBMIT-पहले confirm"}[k]
         lines.append(d)
     return lines
 
@@ -149,7 +153,7 @@ def view():
     warn = ""
     if al:
         warn = "\n⚠ इस पेज पर: " + ", ".join({"captcha": "CAPTCHA (screenshot भेजकर ask_user)", "otp": "OTP (ask_user)",
-                                              "secret": "पासवर्ड/बैंक field (खुद मत भरो)", "payment": "भुगतान (रुको, खुद मत करो)"}[a] for a in al)
+                                              "secret": "पासवर्ड/बैंक field (खुद मत भरो)", "payment": "भुगतान (confirm से शुल्क बताकर हाँ लो, फिर payment_wait)"}[a] for a in al)
     if LAST_DIALOG["text"]:
         warn += f"\n💬 साइट का संदेश ({LAST_DIALOG['kind']}): {LAST_DIALOG['text'][:300]}"; LAST_DIALOG["text"] = ""
     return (f"URL: {p.url}\nTitle: {p.title()}{warn}\n--- पेज का text ---\n{txt}\n--- fields/buttons ---\n"
@@ -246,3 +250,107 @@ def captcha_image():
         if e["tag"] == "img" and kind_of(e) == "captcha":
             return e["id"]
     return None
+
+
+# ---------------- भुगतान: QR/UPI यूज़र को, सफलता पहचानना, प्रिंट PDF ----------------
+SUCCESS_RE = re.compile(r"payment (was |is |has been )?success|transaction (was |is |has been )?success|successfully paid|paid successfully|"
+                        r"payment (has been )?(received|completed|confirmed)|fee (has been |was )paid|fee paid successfully|status\s*[:\-]?\s*(success|paid)|"
+                        r"भुगतान सफल|सफलतापूर्वक भुगतान|शुल्क (सफलतापूर्वक )?जमा हो", re.I)
+FAIL_RE = re.compile(r"payment (has )?failed|transaction (has )?failed|payment (was )?(declined|cancelled|canceled)|"
+                     r"transaction (declined|cancelled|canceled)|session (has )?expired|भुगतान (असफल|विफल)", re.I)
+AMOUNT_RE = re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)|(?:amount|total|fee|शुल्क|राशि)[^\d\n]{0,25}([\d,]+(?:\.\d{1,2})?)", re.I)
+
+QR_JS = r"""
+() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  let best = null;
+  document.querySelectorAll('img,canvas,svg').forEach(e => {
+    if (!vis(e)) return;
+    const r = e.getBoundingClientRect();
+    const hint = [e.id, e.getAttribute('class'), e.getAttribute('src'), e.getAttribute('alt'), e.getAttribute('aria-label')].join(' ').toLowerCase();
+    const square = r.width >= 110 && Math.abs(r.width - r.height) < r.width * 0.15;
+    const score = (/qr/.test(hint) ? 2 : 0) + (square ? 1 : 0);
+    if (score >= 2 || (score === 1 && /upi|scan|स्कैन/i.test(document.body.innerText))) {
+      if (!best || score > best.score || (score === best.score && r.width > best.w)) best = {score, w: r.width,
+        x: r.left + window.scrollX, y: r.top + window.scrollY, h: r.height};
+    }
+  });
+  const links = [...document.querySelectorAll('a[href^="upi:"]')].map(a => a.href);
+  const html = document.documentElement.outerHTML;
+  const m = html.match(/upi:\/\/pay\?[^"'<>\s]+/);
+  if (m) links.push(m[0].replace(/&amp;/g, '&'));
+  return {qr: best, upi: links[0] || ''};
+}
+"""
+
+
+def _all_pages():
+    try: return [p for p in page().context.pages if not p.is_closed()]
+    except Exception: return []
+
+
+def pay_status():
+    """'success' | 'failed' | '' — सभी खुले tabs का text देखकर (gateway अक्सर नए tab/redirect में होता है)।"""
+    for p in reversed(_all_pages()):
+        try: t = p.inner_text("body")[:6000] + " " + p.url
+        except Exception: continue
+        if SUCCESS_RE.search(t):
+            globals()["_page"] = p; return "success"
+        if FAIL_RE.search(t):
+            globals()["_page"] = p; return "failed"
+    return ""
+
+
+def pay_info():
+    """भुगतान पेज से: राशि, UPI लिंक, QR की फोटो (या पूरे पेज की)।"""
+    p = page(); _settle(p)
+    try: txt = p.inner_text("body")[:6000]
+    except Exception: txt = ""
+    amt = ""
+    for m in AMOUNT_RE.finditer(txt):
+        v = (m.group(1) or m.group(2) or "").replace(",", "")
+        try:
+            if float(v) > 0: amt = v; break
+        except ValueError: pass
+    try: q = p.evaluate(QR_JS)
+    except Exception: q = {"qr": None, "upi": ""}
+    path = "/tmp/pay_qr.png"
+    if q.get("qr"):
+        b = q["qr"]; pad = 12
+        p.screenshot(path=path, full_page=True, clip={"x": max(0, b["x"] - pad), "y": max(0, b["y"] - pad),
+                                                      "width": b["w"] + 2 * pad, "height": b["h"] + 2 * pad})
+    else:
+        p.screenshot(path=path)
+    return {"amount": amt, "upi": q.get("upi", ""), "qr_found": bool(q.get("qr")), "shot": path, "url": p.url}
+
+
+def page_pdf(path="/tmp/form.pdf"):
+    """खुले पेज (रसीद/भरा फ़ॉर्म) का A4 PDF — प्रिंट के लिए।"""
+    p = page()
+    try:
+        p.emulate_media(media="print")
+        p.pdf(path=path, format="A4", print_background=True, margin={"top": "10mm", "bottom": "10mm", "left": "8mm", "right": "8mm"})
+    except Exception:
+        from PIL import Image
+        p.screenshot(path="/tmp/_pdfshot.png", full_page=True)
+        Image.open("/tmp/_pdfshot.png").convert("RGB").save(path, "PDF", resolution=110)
+    finally:
+        try: p.emulate_media(media="screen")
+        except Exception: pass
+    return path
+
+
+def download(i, folder="/tmp"):
+    """बटन/लिंक दबाकर साइट की दी फ़ाइल (रसीद, filled form PDF) सहेजना। नया tab PDF खोले तो उसका PDF बनाना।"""
+    p = page(); n0 = len(p.context.pages)
+    try:
+        with p.expect_download(timeout=25000) as d:
+            _el(i).click()
+        dl = d.value
+        out = os.path.join(folder, dl.suggested_filename or "download.pdf"); dl.save_as(out); return out
+    except Exception:
+        _settle(p)
+        if len(p.context.pages) > n0 or page() is not p:
+            return page_pdf(os.path.join(folder, "receipt.pdf"))
+        raise
