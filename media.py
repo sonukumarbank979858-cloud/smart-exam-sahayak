@@ -241,7 +241,7 @@ def _wiki_image(prompt, out):
     return None
 
 
-def get_image(prompt, out):
+def get_image(prompt, out, wiki=True):
     if re.search(r"[\u0900-\u097F]", prompt):     # हिंदी prompt से तस्वीर में बिगड़े अक्षर आते हैं
         prompt = re.sub(r"[\u0900-\u097F]+", " ", prompt).strip(" ,") or "education study books"
     key = prompt.strip().lower()
@@ -256,6 +256,7 @@ def get_image(prompt, out):
             if r.ok and r.headers.get("content-type", "").startswith("image"):
                 open(out, "wb").write(r.content); got = out
         except Exception: pass
+    if not got and not wiki: return None
     if not got:
         try: got = _wiki_image(prompt, out)
         except Exception: got = None
@@ -727,8 +728,12 @@ def thumbnail_pro(ai, topic, title, wd, kind="oneshot"):
                              '"right": English image prompt of a second related subject (person/object), both on dark blue background}',
                              as_json=True))
     except Exception: traceback.print_exc()
-    pics = [get_image(info.get("left") or topic, f"{wd}/thL.jpg"),
-            get_image(info.get("right") or (topic + " related scene"), f"{wd}/thR.jpg")]
+    # थंबनेल पर विकिपीडिया की बेमेल फ़ोटो (जैसे चश्मा) नहीं: सिर्फ़ AI तस्वीर; न मिले तो दूसरी तस्वीर दोहराओ
+    L = get_image((info.get("left") or topic) + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thL.jpg", wiki=False)
+    R = get_image((info.get("right") or "Indian students studying with books") + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thR.jpg", wiki=False)
+    if not L and R: shutil.copy(R, f"{wd}/thL.jpg"); L = f"{wd}/thL.jpg"
+    if not R and L: shutil.copy(L, f"{wd}/thR.jpg"); R = f"{wd}/thR.jpg"
+    pics = [p for p in (L, R) if p]
     m_ = re.search(r"(अध्याय|chapter|ch\.?)\s*(\d+)", topic, re.I)
     clean = re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
     opts = {"story": dict(band="पूरी कहानी हिंदी में", boxes=("STORY", "आसान भाषा|पूरा इतिहास")),
@@ -749,11 +754,26 @@ def thumbnail(title, pic, out_png, tag="ONE SHOT"):
     return out_png
 
 
-def youtube_meta(ai, title, topic):
+def _hashtag(t):
+    t = "".join(w[:1].upper() + w[1:] for w in re.sub(r"[^A-Za-z0-9 ]+", " ", t).split())
+    return "#" + t if len(t) > 2 else ""
+
+
+def youtube_meta(ai, title, topic, link=""):
     p = (f"For a Hindi YouTube video '{title}' on '{topic}' (channel Smart Exam Academy, Bihar exam prep) write JSON "
-         "{\"title\": SEO title max 95 chars Hindi+English, \"description\": 120-200 word Hindi description with chapters line "
-         "'PDF लिंक: ' placeholder and 5 hashtags, \"tags\": [15 tags]}")
+         "{\"title\": SEO title max 95 chars Hindi+English, \"description\": 120-200 word Hindi description, NO links, NO placeholders, NO hashtags, "
+         "\"hashtags\": [5 hashtags in English letters only, no spaces, e.g. BharatvarshKiAvdharna], \"tags\": [15 tags]}")
     try:
-        return json.loads(ai(p, as_json=True))
+        m = json.loads(ai(p, as_json=True))
     except Exception:
-        return {"title": title, "description": "", "tags": []}
+        m = {"title": title, "description": "", "tags": []}
+    d = m.get("description", "")
+    d = re.sub(r"#\S+", "", d)                                                         # टूटे हिंदी हैशटैग हटाओ
+    d = "\n".join(l for l in d.splitlines() if not re.search(r"यहाँ लिंक|लिंक डालें|placeholder|\(link\)|लिंक:\s*$", l, re.I))
+    d = re.sub(r"[^\n।.!?]*(यहाँ लिंक|लिंक डालें)[^\n।.!?]*[।.!?]?", "", d).strip()
+    if link: d += f"\n\n📥 वीडियो/नोट्स: {link}"
+    tags = [h for h in (_hashtag(x) for x in (m.get("hashtags") or [])) if h][:5] or ["#SmartExamAcademy", "#BiharExam", "#OneShotRevision"]
+    if "#SmartExamAcademy" not in tags: tags.append("#SmartExamAcademy")
+    m["description"] = d + "\n\n" + " ".join(tags)
+    m["tags"] = [re.sub(r"[#\u200b-\u200d\u25cc]", "", t).strip() for t in m.get("tags", []) if t]
+    return m
