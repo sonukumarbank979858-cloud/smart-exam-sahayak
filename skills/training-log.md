@@ -16,3 +16,11 @@
 - data/reminders.json (cache से बचता है), अलग thread; छूटे रिमाइंडर 'देर से' लिखकर; दोहराने वाले फिर लगते हैं।
 - अलार्म = 3 संदेश 1-1 मिनट पर + voice note। फ़ोन का असली अलार्म bot नहीं लगा सकता — skills/reminders.md में notification आवाज़ की सेटिंग।
 - टेस्ट: tests/test_new_skills.py, tests/test_bot_flow.py (python 3.12)।
+
+दिन 4 (02-12-2026): काम 4 RTPS बिहार प्रमाण-पत्र (जाति/आय/निवास, अंचल स्तर) — पूरा (Proceed के बाद वाला हिस्सा असली पोर्टल पर अभी नहीं चला)
+- नया rtps.py: 'मेरी जानकारी' (एक-एक सवाल, data/profile.json), दिखाओ/बदलो/मिटाओ; हिंदी-English fuzzy dropdown मिलान; प्रखंड से अनुमंडल खोजना।
+- नया rtps_portal.py: serviceonline.bihar.gov.in पर label से field भरना (ID हर फ़ॉर्म में अलग), ज़िला→अनुमंडल→प्रखंड→पंचायत, थाना, Apply to Office, फ़ोटो 20–350 KB।
+- असली पोर्टल पर TEST जानकारी से तीनों फ़ॉर्म Proceed से पहले तक भरकर जाँचे (बेगूसराय → बलिया → डंडारी → बांक), कुछ submit नहीं किया।
+- captcha/OTP यूज़र से; अपलोड और Proceed/Submit से पहले 'हाँ'; पावती PDF + आवेदन संख्या; 'RTPS स्थिति <संख्या>'।
+- privacy.py: logs में आधार/मोबाइल/profile values '***'; संदेशों में आधार के आख़िरी 4 अंक; काम के बाद काग़ज़ मिटते हैं। skills/rtps-bihar.md नियम।
+- टेस्ट: tests/test_rtps.py (python 3.12)।

@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import media, jobs, gdrive, agent, notes, news, shorts, youtube, formdocs, reminders
+import media, jobs, gdrive, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -39,6 +39,10 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "  pdf बनाओ (फिर फ़ोटो भेजिए, अंत में 'बस') · pdf छोटा 200kb · pdf जोड़ो (फिर PDF भेजिए, अंत में 'बस')\n"
         "• रिमाइंडर: याद दिलाना कल 10 बजे दवा लेना · हर दिन 7 बजे पढ़ाई · 30 मिनट बाद पानी\n"
         "  अलार्म कल सुबह 5 बजे उठना · /reminders (सूची) · /remind हटाओ 2\n"
+        "• RTPS बिहार (जाति/आय/निवास प्रमाण-पत्र, अंचल स्तर):\n"
+        "  मेरी जानकारी (एक बार भरें) · मेरी जानकारी दिखाओ · बदलो मोबाइल 98xxxxxxxx · मेरी जानकारी मिटाओ\n"
+        "  RTPS जाति प्रमाण पत्र बनाओ · RTPS आय प्रमाण पत्र बनाओ · RTPS निवास प्रमाण पत्र बनाओ · RTPS स्थिति <आवेदन संख्या>\n"
+        "  (captcha/OTP आपसे पूछूँगा, अपलोड और final submit से पहले आपकी 'हाँ' लूँगा; काग़ज़ काम के बाद मिटा दूँगा)\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -441,6 +445,16 @@ def alarm_voice(chat, text):
         tg("sendAudio", data={"chat_id": chat, "caption": "⏰ अलार्म"}, files={"audio": ("alarm.mp3", f)})
 
 
+# ---------------- RTPS बिहार (Day 4) ----------------
+def rtps_handle(chat, text):
+    """मेरी जानकारी / बदलो … / RTPS जाति|आय|निवास प्रमाण पत्र बनाओ / RTPS स्थिति … — संभाला तो True।"""
+    if not rtps.command(text): return False
+    tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
+    out = rtps.handle(IO(chat), text, rtps_portal.Portal, formdocs)
+    if out: send(chat, out)
+    return True
+
+
 FORM_TASK = ("[फ़ॉर्म भरने का काम — skills/form-filling.md के नियम मानो]\n"
              "साइट: {url}\nकाम: {what}\n"
              "क़दम: 1) browser_open 2) browser_view + browser_missing 3) इस पेज की ज़रूरी जानकारी एक साथ ask_user से पूछो "
@@ -480,6 +494,8 @@ def handle(msg):
         return send(chat, "✅ याद कर लिया।")
     if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
         return send(chat, HELP)
+    if rtps_handle(chat, text):
+        return
     if docs_handle(chat, msg, msg.get("caption", "").strip() if (msg.get("photo") or msg.get("document")) and not text else text):
         return
     if reminder_handle(chat, text):
@@ -680,6 +696,9 @@ def selftest():
 
 def main():
     global OFFSET
+    privacy.install()            # logs public हैं: आधार/मोबाइल/profile values '***' बनकर छपें
+    rtps.load_profile()          # सहेजे नाम-पते filter में दर्ज
+    rtps.cleanup(rtps.TMP_ROOT)  # पिछले run से बचा कोई काग़ज़ हो तो मिटाओ
     selftest()
     # रिमाइंडर अलग thread में: लंबा वीडियो बनते समय भी समय पर जाएँ; bot बंद रहते छूटे हुए अभी 'देर से' जाएँगे
     threading.Thread(target=reminders.loop, args=(send, alarm_voice), daemon=True).start()
