@@ -23,15 +23,33 @@ jobs:
           path: data
           key: sahayak-mem-${{ github.run_id }}
           restore-keys: sahayak-mem-
-      - name: Install system packages (retry if a mirror hangs)
-        timeout-minutes: 12
+      - name: Install system packages (retry, switch mirror if one hangs)
+        timeout-minutes: 15
+        continue-on-error: true   # apt अटके तब भी bot चालू हो (बात-चीत, अपलोड, फ़ॉर्म चलते रहें)
         run: |
+          PKGS="fonts-noto-core fonts-noto-extra libpango-1.0-0 libpangoft2-1.0-0 libfribidi0 libharfbuzz0b libraqm0 ffmpeg poppler-utils ghostscript"
           for i in 1 2 3; do
-            timeout 240 sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update && \
-            timeout 300 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends fonts-noto-core fonts-noto-extra libpango-1.0-0 libpangoft2-1.0-0 libfribidi0 libharfbuzz0b libraqm0 ffmpeg poppler-utils ghostscript && break
-            echo retry $i; sleep 10
+            if [ $i -ge 2 ]; then
+              echo "mirror बदल रहा हूँ (try $i)"
+              M=$([ $i -eq 2 ] && echo http://azure.archive.ubuntu.com/ubuntu || echo http://archive.ubuntu.com/ubuntu)
+              for f in /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/*.sources /etc/apt/sources.list; do
+                [ -f "$f" ] && sudo sed -i -E "s#https?://[^ ]*archive\.ubuntu\.com/ubuntu/?#$M/#g" "$f" || true
+              done
+            fi
+            timeout 90 sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update && \
+            timeout 180 sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends $PKGS && break
+            echo retry $i; sleep 5
           done
-      - run: mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && fc-cache -f
+      - name: ffmpeg fallback (static build) if apt failed
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            curl -sSL --max-time 180 https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -o /tmp/ff.tar.xz && \
+            tar -xf /tmp/ff.tar.xz -C /tmp && sudo cp /tmp/ffmpeg-*-amd64-static/ffmpeg /tmp/ffmpeg-*-amd64-static/ffprobe /usr/local/bin/
+          fi
+          ffmpeg -version | head -1 || echo "ffmpeg नहीं मिला — वीडियो नहीं बनेगा, बाकी काम चलेंगे"
+      - run: mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && (fc-cache -f || true)
       - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
       - run: python bot.py
         continue-on-error: true
