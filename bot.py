@@ -1,8 +1,8 @@
 """Smart Exam Sahayak - Telegram AI agent (runs on GitHub Actions).
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
-import json, os, re, time, html, traceback, requests
+import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import media, jobs, gdrive, agent, notes, news, shorts, youtube
+import media, jobs, gdrive, agent, notes, news, shorts, youtube, formdocs, reminders
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -34,6 +34,11 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /story टॉपिक | सीन — कहानी/डॉक्यूमेंट्री वीडियो (अशोक वाले वीडियो जैसा)\n"
         "• /oneshot अध्याय — पूरा वन-शॉट: हिंदी अर्थ + MCQ + लघु + दीर्घ प्रश्न (मानव रोग वाले जैसा)\n"
         "• /daily — रोज़ 12:10 PM का वीडियो: /daily list, /daily add टॉपिक, /daily off, /daily on, /daily now\n"
+        "• फ़ॉर्म के काग़ज़ (फ़ोटो के साथ caption में या पहले लिखकर):\n"
+        "  फ़ोटो 20-50kb 200x230 · signature 10-20kb 140x60 · photo ssc · sign ssc · photo bpsc · photo ibps\n"
+        "  pdf बनाओ (फिर फ़ोटो भेजिए, अंत में 'बस') · pdf छोटा 200kb · pdf जोड़ो (फिर PDF भेजिए, अंत में 'बस')\n"
+        "• रिमाइंडर: याद दिलाना कल 10 बजे दवा लेना · हर दिन 7 बजे पढ़ाई · 30 मिनट बाद पानी\n"
+        "  अलार्म कल सुबह 5 बजे उठना · /reminders (सूची) · /remind हटाओ 2\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -256,10 +261,192 @@ def video_wizard(chat):
     return produce(chat, k, title)
 
 
+# ---------------- फ़ॉर्म के काग़ज़ (Day 2) ----------------
+DOC_WAIT = {}       # chat -> spec: अगली फ़ोटो इस आकार में बदलनी है
+COLLECT = {}        # chat -> {"mode": "images"|"merge", "files": [...], "clean": bool}
+SHRINK_WAIT = {}    # chat -> target KB: अगली PDF छोटी करनी है
+DONE_RE = re.compile(r"^\s*/?(बस|done|हो गया|हो गई|ho gaya|bas|finish|पूरा)\s*$", re.I)
+CANCEL_RE = re.compile(r"^\s*/?(रद्द|cancel|रहने दो|छोड़ो)\s*$", re.I)
+PDF_MAKE_RE = re.compile(r"^\s*/?(?:pdf|पीडीएफ)\s*(?:बनाओ|बनाइए|बना दो|banao|bana do|make)(?P<rest>.*)$", re.I)
+PDF_SHRINK_RE = re.compile(r"^\s*/?(?:pdf|पीडीएफ)\s*(?:छोटा|छोटी|chhota|compress|kam|कम)(?P<rest>.*)$", re.I)
+PDF_MERGE_RE = re.compile(r"^\s*/?(?:pdf|पीडीएफ)\s*(?:जोड़ो|जोड़ दो|जोडो|jodo|merge)(?P<rest>.*)$", re.I)
+IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff")
+
+
+def msg_image(m):
+    """संदेश (या जिस पर reply है) की फ़ोटो डाउनलोड करो। File की तरह भेजी फ़ोटो सबसे अच्छी (Telegram दबाता नहीं)।"""
+    for x in (m, m.get("reply_to_message") or {}):
+        if x.get("photo"):
+            return download(x["photo"][-1]["file_id"], f"/tmp/img_{x['photo'][-1]['file_unique_id']}.jpg")
+        d = x.get("document") or {}
+        nm = (d.get("file_name") or "").lower()
+        if d and ((d.get("mime_type") or "").startswith("image/") or nm.endswith(IMG_EXT)):
+            return download(d["file_id"], f"/tmp/img_{d['file_unique_id']}{os.path.splitext(nm)[1] or '.jpg'}")
+    return None
+
+
+def msg_pdf(m):
+    for x in (m, m.get("reply_to_message") or {}):
+        d = x.get("document") or {}
+        if d and ((d.get("mime_type") == "application/pdf") or (d.get("file_name") or "").lower().endswith(".pdf")):
+            return download(d["file_id"], f"/tmp/in_{d['file_unique_id']}.pdf"), d.get("file_name") or "file.pdf"
+    return None, None
+
+
+def send_doc(chat, path, cap):
+    """हमेशा document की तरह (photo की तरह भेजने पर Telegram उसे दबा देता है और KB बदल जाता है)।"""
+    with open(path, "rb") as f:
+        r = tg("sendDocument", data={"chat_id": chat, "caption": cap[:1000], "disable_content_type_detection": "true"},
+               files={"document": (os.path.basename(path), f)})
+    if not r.get("ok"): send(chat, "⚠️ फ़ाइल नहीं भेज पाया: " + str(r.get("description", ""))[:200])
+
+
+def do_form_image(chat, src, spec):
+    send(chat, "🖼 आकार बदल रहा हूँ…")
+    path, info = formdocs.make_form_image(src, spec)
+    send_doc(chat, path, formdocs.caption(info, spec))
+    return path, info
+
+
+def kb_of(p): return round(os.path.getsize(p) / 1024, 1)
+
+
+def finish_collect(chat):
+    c = COLLECT.pop(chat, None)
+    if not c or not c["files"]: return send(chat, "कोई फ़ाइल नहीं मिली, इसलिए PDF नहीं बनी।")
+    out = f"/tmp/{'scan' if c['mode'] == 'images' else 'merged'}_{int(time.time())}.pdf"
+    if c["mode"] == "images":
+        send(chat, f"📄 {len(c['files'])} फ़ोटो से PDF बना रहा हूँ…")
+        formdocs.images_to_pdf(c["files"], out, clean=c.get("clean"))
+        cap = f"✅ PDF: {len(c['files'])} पेज (A4) · {kb_of(out)} KB"
+        if kb_of(out) > 200: cap += "\nछोटी चाहिए तो इस PDF पर reply करके लिखिए: pdf छोटा 200kb"
+    else:
+        if len(c["files"]) < 2: return send(chat, "जोड़ने के लिए कम से कम 2 PDF चाहिए।")
+        formdocs.merge_pdfs(c["files"], out)
+        cap = f"✅ {len(c['files'])} PDF जुड़ गईं · {kb_of(out)} KB"
+    send_doc(chat, out, cap)
+
+
+def do_shrink(chat, src, target):
+    send(chat, f"🗜 PDF को {target:g} KB से छोटा कर रहा हूँ…")
+    before = kb_of(src)
+    out, kb, method, ok = formdocs.compress_pdf(src, f"/tmp/small_{int(time.time())}.pdf", target)
+    cap = f"{'✅' if ok else '⚠️'} {before} KB → {kb} KB (लक्ष्य {target:g} KB) · तरीका: {method}"
+    if not ok: cap += "\nइससे छोटा करने पर पढ़ना मुश्किल हो जाएगा। पेज कम कीजिए या लक्ष्य थोड़ा बढ़ाइए।"
+    if "dpi" in method: cap += "\n(पेज तस्वीर बनाकर छोटे किए गए हैं, इसलिए text select नहीं होगा।)"
+    send_doc(chat, out, cap)
+
+
+def docs_handle(chat, msg, text):
+    """फ़ॉर्म-काग़ज़ वाले संदेश संभालो। संभाल लिया तो True।"""
+    has_file = bool(msg.get("photo") or msg.get("document"))
+    if chat in COLLECT:
+        c = COLLECT[chat]
+        if DONE_RE.match(text): finish_collect(chat); return True
+        if CANCEL_RE.match(text): COLLECT.pop(chat, None); send(chat, "ठीक है, रद्द कर दिया।"); return True
+        if has_file:
+            p = msg_image(msg) if c["mode"] == "images" else msg_pdf(msg)[0]
+            if not p:
+                send(chat, "यह " + ("फ़ोटो" if c["mode"] == "images" else "PDF") + " नहीं है। सही फ़ाइल भेजिए, या 'बस' लिखिए।"); return True
+            c["files"].append(p)
+            send(chat, f"✅ {len(c['files'])} जुड़ी। और भेजिए, या 'बस' लिखिए।"); return True
+    m = PDF_MAKE_RE.match(text)
+    if m and not re.search(r"नोट्स|notes", m.group("rest"), re.I):
+        COLLECT[chat] = {"mode": "images", "files": [], "clean": bool(re.search(r"साफ़|साफ|clean|scan", m.group("rest"), re.I))}
+        first = msg_image(msg) if has_file else None
+        if first: COLLECT[chat]["files"].append(first)
+        send(chat, "📷 अब फ़ोटो भेजिए (एक-एक या एक साथ)। पूरा होने पर 'बस' लिखिए।\n"
+                   "हर फ़ोटो एक A4 पेज बनेगी। काग़ज़ को सफ़ेद-साफ़ करना हो तो 'pdf बनाओ साफ़' लिखिए।"
+                   "\n(पिछले वीडियो के नोट्स चाहिए तो 'नोट्स' लिखिए।)" + (f"\n✅ 1 जुड़ी।" if first else ""))
+        return True
+    m = PDF_MERGE_RE.match(text)
+    if m:
+        COLLECT[chat] = {"mode": "merge", "files": [], "clean": False}
+        p = msg_pdf(msg)[0] if has_file else None
+        if p: COLLECT[chat]["files"].append(p)
+        send(chat, "📎 अब PDF फ़ाइलें उसी क्रम में भेजिए जिसमें जोड़नी हैं। पूरा होने पर 'बस' लिखिए।"); return True
+    m = PDF_SHRINK_RE.match(text)
+    if m:
+        target = formdocs.parse_kb(m.group("rest"))
+        if not target: send(chat, "कितना छोटा? ऐसे लिखिए: pdf छोटा 200kb"); return True
+        src, _ = msg_pdf(msg)
+        if src: do_shrink(chat, src, target)
+        else:
+            SHRINK_WAIT[chat] = target; send(chat, f"📄 अब वह PDF भेजिए जिसे {target:g} KB से छोटा करना है।")
+        return True
+    if chat in SHRINK_WAIT and has_file:
+        src, _ = msg_pdf(msg)
+        if src: do_shrink(chat, src, SHRINK_WAIT.pop(chat)); return True
+    spec = formdocs.parse_doc_command(text)
+    if spec:
+        src = msg_image(msg)
+        if src: do_form_image(chat, src, spec)
+        else:
+            DOC_WAIT[chat] = spec
+            send(chat, "📷 अब " + ("फ़ोटो" if spec["kind"] == "photo" else "हस्ताक्षर की फ़ोटो") +
+                 " भेजिए। सबसे अच्छा: 📎 → File की तरह भेजें (Telegram फ़ोटो को दबाता नहीं)।")
+        return True
+    if chat in DOC_WAIT and has_file:
+        src = msg_image(msg)
+        if src: do_form_image(chat, src, DOC_WAIT.pop(chat)); return True
+    return False
+
+
+# ---------------- रिमाइंडर (Day 3) ----------------
+REM_LIST_RE = re.compile(r"^\s*/?(?:reminders|रिमाइंडर सूची|मेरे रिमाइंडर|रिमाइंडर लिस्ट|remind\s*list|alarms|अलार्म सूची)\s*$", re.I)
+REM_DEL_RE = re.compile(r"^\s*/?(?:remind|रिमाइंडर|reminder|अलार्म)\s*(?:हटाओ|हटा दो|delete|del|remove|rm|मिटाओ)\s*(\d+)\s*$", re.I)
+REM_USAGE = ("⏰ ऐसे लिखिए:\n• याद दिलाना कल 10 बजे दवा लेना\n• हर दिन 7 बजे पढ़ाई\n• 30 मिनट बाद पानी\n"
+             "• हर सोमवार शाम 6 बजे टेस्ट\n• अलार्म कल सुबह 5 बजे उठना (3 बार बजेगा + आवाज़)\n"
+             "• /reminders — सूची · /remind हटाओ 2 — हटाना")
+
+
+def reminder_handle(chat, text):
+    if REM_LIST_RE.match(text): send(chat, reminders.listing(chat)); return True
+    m = REM_DEL_RE.match(text)
+    if m:
+        it = reminders.delete(chat, int(m.group(1)))
+        send(chat, f"🗑 हटा दिया: {it['text']}" if it else "यह नंबर सूची में नहीं है। /reminders देखिए।"); return True
+    if re.match(r"^\s*/?(remind|reminder|रिमाइंडर|अलार्म|alarm|याद दिलाना)\s*$", text, re.I):
+        send(chat, REM_USAGE); return True
+    if not reminders.is_reminder(text): return False
+    if reminders.TRIGGER.match(text):
+        r = reminders.parse(text, ask=lambda p: agent.simple(p, as_json=True))
+    else:   # 'याद दिलाना' नहीं लिखा: सिर्फ़ पक्का regex, वरना आम बातचीत की तरह
+        r = reminders.parse_regex(text, strict=True)
+        if not r: return False
+    if not r: send(chat, "समय समझ नहीं आया। " + REM_USAGE); return True
+    if r.get("error"): send(chat, f"⚠️ {r['error']}। कोई आगे का समय बताइए।"); return True
+    it = reminders.add(chat, r)
+    n = [i["id"] for i in reminders.visible(chat)].index(it["id"]) + 1
+    msg = (f"✅ {'⏰ अलार्म' if it['alarm'] else '🔔 रिमाइंडर'} लगा दिया: {it['text']}\n"
+           f"🕒 {reminders.fmt_when(it['due'])} IST {reminders.fmt_repeat(it.get('repeat'))}".rstrip())
+    if r.get("guessed"): msg += f"\n(ℹ️ {r['guessed']})"
+    if it["alarm"]: msg += "\n📢 उस समय 3 संदेश (1-1 मिनट पर) + आवाज़ आएगी। फ़ोन में इस bot की notification आवाज़ तेज़ रखिए।"
+    msg += f"\nग़लत हो तो: /remind हटाओ {n}"
+    send(chat, msg); return True
+
+
+def alarm_voice(chat, text):
+    """अलार्म पर आवाज़ वाला संदेश (voice note) — फ़ोन पर ज़्यादा ध्यान खींचता है।"""
+    mp3 = f"/tmp/alarm_{int(time.time())}.mp3"
+    media.tts(f"अलार्म! {text}. अलार्म! {text}.", mp3, "arjun")
+    ogg = mp3[:-4] + ".ogg"
+    try:
+        subprocess.run(["ffmpeg", "-y", "-i", mp3, "-c:a", "libopus", "-b:a", "48k", ogg], check=True, capture_output=True, timeout=120)
+        with open(ogg, "rb") as f:
+            r = tg("sendVoice", data={"chat_id": chat, "caption": "⏰ अलार्म"}, files={"voice": ("alarm.ogg", f)})
+        if r.get("ok"): return
+    except Exception: traceback.print_exc()
+    with open(mp3, "rb") as f:
+        tg("sendAudio", data={"chat_id": chat, "caption": "⏰ अलार्म"}, files={"audio": ("alarm.mp3", f)})
+
+
 FORM_TASK = ("[फ़ॉर्म भरने का काम — skills/form-filling.md के नियम मानो]\n"
              "साइट: {url}\nकाम: {what}\n"
              "क़दम: 1) browser_open 2) browser_view + browser_missing 3) इस पेज की ज़रूरी जानकारी एक साथ ask_user से पूछो "
-             "4) भरो 5) captcha पर browser_captcha, OTP पर ask_user 6) final submit से पहले confirm 7) भुगतान/पासवर्ड/बैंक पर रुककर यूज़र को सौंपो।")
+             "4) भरो 5) captcha पर browser_captcha, OTP पर ask_user 6) final submit से पहले confirm 7) भुगतान/पासवर्ड/बैंक पर रुककर यूज़र को सौंपो। "
+             "8) फ़ोटो/हस्ताक्षर/PDF अपलोड वाले field पर: पेज पर लिखा आकार (KB, px, JPG/PDF) यूज़र को बताओ, ask_user से फ़ाइल माँगो, "
+             "आकार ग़लत हो तो doc_resize/pdf_shrink से ठीक करो, फिर browser_upload (system अपलोड से पहले यूज़र की हाँ लेगा)।")
 
 
 def form_task(chat, arg, msg=None):
@@ -293,6 +480,10 @@ def handle(msg):
         return send(chat, "✅ याद कर लिया।")
     if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
         return send(chat, HELP)
+    if docs_handle(chat, msg, msg.get("caption", "").strip() if (msg.get("photo") or msg.get("document")) and not text else text):
+        return
+    if reminder_handle(chat, text):
+        return
     if text.startswith("/audio"):
         body = text[6:].strip() or (msg.get("reply_to_message") or {}).get("text", "")
         voice = "arjun"
@@ -399,7 +590,7 @@ def handle(msg):
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")
         return send(chat, news.digest(m_news.group(1).strip())[:4000])
-    if re.match(r"^(/pdf|pdf|नोट्स|pdf\s*(banao|banaiye|बनाओ|बनाइए|नोट्स|notes)|notes)$", text.strip(), re.I):
+    if re.match(r"^(/pdf|pdf|नोट्स|/notes|pdf\s*(नोट्स|notes)|notes|नोट्स\s*(बनाओ|banao|pdf))$", text.strip(), re.I):
         return notes_pdf(chat)
     if text.strip() in ("/script", "script", "स्क्रिप्ट", "स्क्रिप्ट भेजो", "स्क्रिप्ट दिखाओ"):
         full = LAST_SCRIPT.get(chat)
@@ -490,6 +681,8 @@ def selftest():
 def main():
     global OFFSET
     selftest()
+    # रिमाइंडर अलग thread में: लंबा वीडियो बनते समय भी समय पर जाएँ; bot बंद रहते छूटे हुए अभी 'देर से' जाएँगे
+    threading.Thread(target=reminders.loop, args=(send, alarm_voice), daemon=True).start()
     end = time.time() + RUN_SECONDS
     job = _pending()
     if job and job.get("topic"):                      # पिछले run से बचा वीडियो — सबसे पहले

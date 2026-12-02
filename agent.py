@@ -296,7 +296,9 @@ TOOLS_DOC = """उपलब्ध tools (args JSON में):
 - browser_click {"id": 7} : बटन/लिंक दबाना (final/submit पर पहले confirm ज़रूरी; भुगतान बटन bot नहीं दबाता)
 - browser_missing {} : पेज के खाली ज़रूरी (*) fields की सूची — इन्हें एक साथ ask_user से पूछो
 - browser_captcha {} : captcha की फोटो यूज़र को भेजकर उससे कोड पूछना (जवाब मिलेगा, फिर browser_fill करो)
-- browser_upload {"id": 5, "file": "user_file_name"} : यूज़र की भेजी फ़ाइल अपलोड करना
+- browser_upload {"id": 5, "file": "user_file_name"} : यूज़र की भेजी फ़ाइल अपलोड करना (system पहले यूज़र से हाँ लेता है)
+- doc_resize {"file": "user_file_name", "spec": "photo 20-50kb 200x230"} : फ़ोटो/हस्ताक्षर को साइट के माँगे KB/px में बदलना (spec में photo या signature, KB सीमा, px; या 'photo ssc' जैसे preset)। नई फ़ाइल यूज़र को भी जाती है।
+- pdf_shrink {"file": "user_file_name.pdf", "kb": 200} : PDF को KB सीमा से छोटा करना
 - browser_screenshot {"caption": "..."} : पेज की फोटो यूज़र को भेजना
 - ask_user {"question": "..."} : यूज़र से कोई जानकारी पूछना (नाम, पता, OTP, captcha आदि) और उसका जवाब पाना
 - confirm {"summary": "..."} : final submit/payment से पहले यूज़र से हाँ/ना लेना (ज़रूरी)
@@ -525,8 +527,43 @@ def run(io, user_text, chat_id, images=None, files=None, max_steps=25):
                     al = browser.alerts()
                     if al: res += "\n\n⚠ अब रुककर यूज़र से पूछो: " + ", ".join(al)
             elif tool == "browser_upload":
-                fp = files.get(a.get("file")) or (list(files.values())[0] if files else None)
-                res = browser.upload(a["id"], fp) if fp else "यूज़र ने कोई फ़ाइल नहीं भेजी; ask_user से माँगो"
+                fp = files.get(a.get("file")) or (list(files.values())[-1] if files else None)
+                if not fp:
+                    res = "यूज़र ने कोई फ़ाइल नहीं भेजी; ask_user से माँगो"
+                else:
+                    # कोई भी फ़ाइल साइट पर यूज़र की साफ़ 'हाँ' के बिना नहीं जाती
+                    try: label = browser.info(a["id"]).get("label", "")
+                    except Exception: label = ""
+                    ans, _ = io.ask(f"📤 फ़ाइल '{os.path.basename(fp)}' ({os.path.getsize(fp) / 1024:.1f} KB) को साइट के "
+                                    f"'{label or 'अपलोड'}' वाले हिस्से में अपलोड करूँ? (हाँ / ना)", wait=600)
+                    said += "\n" + ans
+                    if STOP_RE.search(ans):
+                        final = "ठीक है, काम यहीं रोक दिया। फ़ाइल अपलोड नहीं हुई।"; break
+                    if re.search(r"^\s*(हाँ|हां|han|haan|ha|yes|y|ok|ठीक)", ans, re.I):
+                        res = browser.upload(a["id"], fp)
+                    else:
+                        res = f"यूज़र ने अपलोड से मना किया: {ans}. अपलोड मत करो; पूछो कि कौन-सी फ़ाइल चाहिए।"
+            elif tool == "doc_resize":
+                import formdocs
+                src = files.get(a.get("file")) or (list(files.values())[-1] if files else None)
+                spec = formdocs.parse_doc_command(str(a.get("spec", "")))
+                if not src: res = "यूज़र ने फ़ोटो नहीं भेजी; ask_user से माँगो"
+                elif not spec: res = "spec समझ नहीं आया। ऐसे दो: 'photo 20-50kb 200x230' या 'signature 10-20kb 140x60'"
+                else:
+                    out, info = formdocs.make_form_image(src, spec)
+                    io.doc(out, formdocs.caption(info, spec))
+                    files[os.path.basename(out)] = out
+                    res = (f"तैयार: {os.path.basename(out)} — {info['w']}x{info['h']} px, {info['kb']} KB, सही={info['ok']}। "
+                           f"अपलोड के लिए browser_upload में file: '{os.path.basename(out)}' दो।")
+            elif tool == "pdf_shrink":
+                import formdocs
+                src = files.get(a.get("file")) or next((v for v in reversed(list(files.values())) if v.lower().endswith(".pdf")), None)
+                if not src: res = "यूज़र ने PDF नहीं भेजी; ask_user से माँगो"
+                else:
+                    out, kb, method, ok = formdocs.compress_pdf(src, f"/tmp/small_{int(time.time())}.pdf", float(a.get("kb", 200)))
+                    io.doc(out, f"{'✅' if ok else '⚠️'} PDF {kb} KB ({method})")
+                    files[os.path.basename(out)] = out
+                    res = f"तैयार: {os.path.basename(out)} — {kb} KB, लक्ष्य पूरा={ok}"
             elif tool == "browser_screenshot":
                 io.photo(browser.screenshot(), a.get("caption", "")); res = "फोटो भेज दी"
             elif tool == "ask_user":
