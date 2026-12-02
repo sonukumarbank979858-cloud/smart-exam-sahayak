@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, requests
 import datetime as dt
-import media, jobs, gdrive, agent
+import media, jobs, gdrive, agent, notes
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -188,9 +188,29 @@ def produce(chat, kind, topic, n=None):
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
+    remember_sc(chat, sc)
     LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
 
 LAST_SCRIPT = {}
+LAST_SC = {}
+
+def remember_sc(chat, sc):
+    """PDF नोट्स के लिए पिछले वीडियो की स्लाइड रखो (Drive पर भी, ताकि रीस्टार्ट के बाद मिले)।"""
+    LAST_SC[chat] = sc
+    try:
+        if gdrive.enabled(): gdrive.write_json("last_script.json", sc)
+    except Exception: traceback.print_exc()
+
+def notes_pdf(chat):
+    sc = LAST_SC.get(chat)
+    if not sc and gdrive.enabled():
+        try: sc = gdrive.read_json("last_script.json")
+        except Exception: traceback.print_exc()
+    if not sc: return send(chat, "अभी कोई वीडियो नहीं है। पहले वीडियो बनवाइए, फिर PDF लिखिए।")
+    send(chat, "📄 पिछले वीडियो से PDF नोट्स बना रहा हूँ…")
+    out = f"/tmp/Notes_{int(time.time())}.pdf"
+    notes.build(sc, out)
+    send_file(chat, out, "sendDocument", "document", f"📄 {sc.get('title','')} — PDF नोट्स"[:1000])
 
 
 def daily_tick():
@@ -301,6 +321,7 @@ def handle(msg):
         send(chat, f"🎬 {j.get('post','')} का वीडियो बना रहा हूँ…")
         sc = jobs.script(jobs.enrich(j))
         out, full, wd = media.make_any_video(sc, style="slides", progress=lambda t: None)
+        remember_sc(chat, sc)
         return deliver_video(chat, sc, out, sc["title"][:900])
     if text.strip() in ("/jobs", "भर्ती", "नई भर्ती"):
         send(chat, "🔎 नई भर्तियाँ ढूँढ रहा हूँ…")
@@ -342,8 +363,10 @@ def handle(msg):
             send(chat, f"✍️ '{parts[0]}' पर {min(n,20)} स्लाइड की स्क्रिप्ट बना रहा हूँ…")
             sc = media.make_script(gemini, parts[0], min(n, 20))
         path, full, _wd = media.make_any_video(sc, style="slides", progress=lambda t: send(chat, t), shrink=not gdrive.enabled())
-        LAST_SCRIPT[chat] = full
+        LAST_SCRIPT[chat] = full; remember_sc(chat, sc)
         return deliver_video(chat, sc, path, f"🎬 {sc.get('title','')}"[:1000])
+    if re.match(r"^(/pdf|pdf|नोट्स|pdf\s*(banao|banaiye|बनाओ|बनाइए|नोट्स|notes)|notes)$", text.strip(), re.I):
+        return notes_pdf(chat)
     if text.strip() in ("/script", "script", "स्क्रिप्ट", "स्क्रिप्ट भेजो", "स्क्रिप्ट दिखाओ"):
         full = LAST_SCRIPT.get(chat)
         if not full: return send(chat, "अभी कोई स्क्रिप्ट नहीं है। पहले वीडियो बनवाइए।")
