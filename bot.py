@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, requests
 import datetime as dt
-import media, gdrive, agent
+import media, jobs, gdrive, agent
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -292,6 +292,19 @@ def handle(msg):
         topic = text[8:].strip()
         if not topic: return send(chat, "ऐसे लिखिए: /oneshot मानव रोग एवं स्वास्थ्य")
         return produce(chat, "oneshot", topic)
+    m_job = re.match(r"^(?:/job\s*|भर्ती\s*)(\d+)\s*(?:वीडियो|video)?$", text.strip())
+    if m_job:
+        lst = jobs.state().get("list", [])
+        k = int(m_job.group(1))
+        if not (1 <= k <= len(lst)): return send(chat, "यह नंबर सूची में नहीं है। पहले /jobs लिखिए।")
+        j = lst[k - 1]
+        send(chat, f"🎬 {j.get('post','')} का वीडियो बना रहा हूँ…")
+        sc = jobs.script(jobs.enrich(j))
+        out, full, wd = media.make_any_video(sc, style="slides", progress=lambda t: None)
+        return deliver_video(chat, sc, out, sc["title"][:900])
+    if text.strip() in ("/jobs", "भर्ती", "नई भर्ती"):
+        send(chat, "🔎 नई भर्तियाँ ढूँढ रहा हूँ…")
+        return jobs.check(send, chat)
     if text.startswith("/daily"):
         st, arg = daily_state(), text[6:].strip()
         if arg.startswith("add"):
@@ -438,6 +451,8 @@ def main():
         except Exception:
             traceback.print_exc(); time.sleep(5)
         try: daily_tick()
+        except Exception: traceback.print_exc()
+        try: jobs.tick(send, OWNER)
         except Exception: traceback.print_exc()
 
 if __name__ == "__main__":
