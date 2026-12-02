@@ -296,7 +296,9 @@ def get_image(prompt, out, wiki=True, wq=None, label=None):
     if key in _img_cache and os.path.exists(_img_cache[key]):
         shutil.copy(_img_cache[key], out); return out
     got = _gw_image(prompt, out)
-    if not got:   # pollinations: अब 45 सेकंड में 1 तस्वीर — सिर्फ़ एक कोशिश
+    for k in range(3 if not got else 0):   # pollinations: 45 सेकंड में 1 तस्वीर — 3 कोशिश, फिर भी AI तस्वीर ही
+        if got: break
+        if k: time.sleep(25 + random.randint(0, 20))
         try:
             url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + IMG_STYLE)
                    + f"?width=768&height=768&nologo=true&seed={random.randint(1, 99999)}")
@@ -679,7 +681,7 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
         s = slides[i - 1]
         base = slide_subject(s)
         src = get_image(base + ", single subject isolated on plain dark navy blue background, centered",
-                        f"{wd}/p{i}.jpg", wq=base, label=slide_label(s))
+                        f"{wd}/p{i}.jpg", wq=base)
         academy.ring_pic(src, f"{wd}/r{i}.png")
     need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
     if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")
