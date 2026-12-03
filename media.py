@@ -198,6 +198,8 @@ def script_from_text(ai, text):
 
 
 # ---------------- PICTURES ----------------
+IMG_TIMEOUT = float(os.environ.get("IMG_TIMEOUT", "30"))     # AI तस्वीर: एक कोशिश अधिकतम इतने सेकंड
+NET_TIMEOUT = float(os.environ.get("IMG_NET_TIMEOUT", "10"))  # Wikipedia/Commons/Openverse: छोटा timeout
 IMG_STYLE = ", vibrant detailed 3D educational illustration, cinematic lighting, rich colors, no text, no letters, no words, no labels, no watermark"
 _img_cache = {}
 
@@ -209,14 +211,14 @@ def _gw_image(prompt, out):
     url = agent.GATEWAY.rsplit("/chat/completions", 1)[0] + "/images"
     for _ in range(2):
         try:
-            r = requests.post(url, json={"prompt": prompt + IMG_STYLE}, timeout=90,
+            r = requests.post(url, json={"prompt": prompt + IMG_STYLE}, timeout=IMG_TIMEOUT,
                               headers={"Authorization": f"Bearer {agent.GTOKEN}"})
             if r.ok and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
                 open(out, "wb").write(r.content); return out
             print("gw image", r.status_code, r.text[:150])
         except Exception as e:
             print("gw image err", e)
-        time.sleep(3)
+        time.sleep(2)
     return None
 
 
@@ -258,15 +260,16 @@ def slide_subject(s):
                            f"e.g. 'Emperor Ashoka statue', 'human heart anatomy'. Slide: {txt}").strip().strip('"\'.')
         out = re.sub(r"[^A-Za-z0-9 ,'-]", "", out.splitlines()[0])[:80]
         if len(out) > 4: s["image_prompt"] = out; return out
-    except Exception: traceback.print_exc()
-    return "Indian education books"
+    except Exception as e: print("slide_subject AI err", str(e)[:120])
+    en = _query(" ".join(str(s.get(f, "")) for f in ("en", "question", "heading")), 4)
+    return en if en and len(en) >= 3 else ""
 
 
 def _wiki_image(prompt, out):
     """विषय के Wikipedia पेज की मुख्य तस्वीर (random चार्ट नहीं)।"""
     q = " ".join(re.sub(r"[^A-Za-z0-9 ]", " ", prompt).split()[:5])
     if not q: return None
-    r = requests.get("https://en.wikipedia.org/w/api.php", timeout=30, headers={"User-Agent": "SmartExamSahayak/1.0"},
+    r = requests.get("https://en.wikipedia.org/w/api.php", timeout=NET_TIMEOUT, headers={"User-Agent": "SmartExamSahayak/1.0"},
                      params={"action": "query", "format": "json", "generator": "search", "gsrsearch": q, "gsrlimit": 3,
                              "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": 800}).json()
     pages = sorted((r.get("query", {}).get("pages", {}) or {}).values(), key=lambda p: p.get("index", 9))
@@ -279,43 +282,181 @@ def _wiki_image(prompt, out):
     for pg in pages:
         u = (pg.get("thumbnail") or {}).get("source", "")
         if u and not re.search(r"(chart|graph|plot|map|logo|flag|svg|table|diagram_of)", u, re.I):
-            img = requests.get(u, timeout=60, headers={"User-Agent": "SmartExamSahayak/1.0"})
-            if img.ok:
-                open(out + ".src", "wb").write(img.content)
-                run(["ffmpeg", "-y", "-i", out + ".src", "-vf",
-                     "scale=768:768:force_original_aspect_ratio=increase,crop=768:768",
-                     "-frames:v", "1", out])
-                return out
+            if _save_square(u, out): return out
     return None
 
 
-def get_image(prompt, out, wiki=True, wq=None, label=None):
+def get_image(prompt, out, wiki=True, wq=None, label=None, blank=True, hi=None):
+    """तस्वीर: AI (FLUX → pollinations) → Wikipedia → Wikimedia Commons → Openverse → हिंदी Wikipedia (hi = हिंदी प्रश्न)
+    → label वाला कार्ड → (blank=True हो तो) सादा रंग। blank=False पर कुछ न मिले तो None (बुलाने वाला थीम-चिह्न लगाए)।"""
     if re.search(r"[\u0900-\u097F]", prompt):     # हिंदी prompt से तस्वीर में बिगड़े अक्षर आते हैं
         prompt = re.sub(r"[\u0900-\u097F]+", " ", prompt).strip(" ,") or "education study books"
     key = prompt.strip().lower()
     if key in _img_cache and os.path.exists(_img_cache[key]):
         shutil.copy(_img_cache[key], out); return out
     got = _gw_image(prompt, out)
-    for k in range(3 if not got else 0):   # pollinations: 45 सेकंड में 1 तस्वीर — 3 कोशिश, फिर भी AI तस्वीर ही
+    for k in range(POLL_TRIES if not got else 0):   # pollinations: धीमा/सीमित — कम कोशिश, छोटा timeout
         if got: break
-        if k: time.sleep(25 + random.randint(0, 20))
+        if k: time.sleep(4 + random.randint(0, 4))
         try:
             url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + IMG_STYLE)
                    + f"?width=768&height=768&nologo=true&seed={random.randint(1, 99999)}")
-            r = requests.get(url, timeout=90)
-            if r.ok and r.headers.get("content-type", "").startswith("image"):
-                open(out, "wb").write(r.content); got = out
+            r = requests.get(url, timeout=IMG_TIMEOUT)
+            if r.ok and r.headers.get("content-type", "").startswith("image") and _valid_img(r.content):
+                with open(out, "wb") as fh: fh.write(r.content)
+                got = out
         except Exception: pass
     if not got and not wiki: return None
-    if not got:
-        try: got = _wiki_image(wq or prompt, out)
-        except Exception: got = None
+    for fn, q in ((_wiki_image, wq or prompt), (_commons_image, wq or prompt), (_openverse_image, wq or prompt),
+                  (_hiwiki_image, hi)):
+        if got or not q: continue
+        try: got = fn(q, out)
+        except Exception as e: print("img source err", fn.__name__, str(e)[:120]); got = None
     if not got and label:
         try: got = badge(label, out)
         except Exception: traceback.print_exc()
     if not got:
+        if not blank: return None
         run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x1e88e5:s=768x768", "-frames:v", "1", out])
     _img_cache[key] = out
+    return out
+
+
+POLL_TRIES = int(os.environ.get("POLL_TRIES", "2"))
+_UA = {"User-Agent": "SmartExamSahayak/1.0 (Telegram education bot; github.com/sonukumarbank979858-cloud/smart-exam-sahayak)"}
+
+
+def _valid_img(b):
+    try:
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(b)); im.load()
+        return min(im.size) >= 200
+    except Exception: return False
+
+
+def _save_square(url_or_bytes, out, size=768):
+    """तस्वीर लाकर 768x768 वर्ग (पोर्ट्रेट हो तो ऊपर का हिस्सा — चेहरा न कटे) JPG में। ग़लत/छोटी हो तो False।"""
+    from PIL import Image
+    import io
+    b = url_or_bytes
+    if isinstance(b, str):
+        r = requests.get(b, timeout=NET_TIMEOUT, headers=_UA)
+        if not r.ok: return False
+        b = r.content
+    try:
+        im = Image.open(io.BytesIO(b)); im.load()
+    except Exception: return False
+    if min(im.size) < 200: return False
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA"); bg = Image.new("RGBA", im.size, (255, 255, 255, 255)); bg.alpha_composite(im); im = bg
+    im = im.convert("RGB")
+    s = min(im.size)
+    x = (im.width - s) // 2
+    y = int((im.height - s) * 0.2) if im.height > im.width else (im.height - s) // 2
+    im.crop((x, y, x + s, y + s)).resize((size, size), Image.LANCZOS).save(out, quality=90)
+    return True
+
+
+_BAD_FILE = re.compile(r"(chart|graph|plot|logo|flag|\.svg|table|diagram_of|map_of|signature|icon|coat_of_arms|\.pdf|\.djvu|\.tif)", re.I)
+_STOP = {"the", "of", "and", "a", "an", "in", "on", "with", "for", "to", "indian", "ancient", "statue", "illustration", "image",
+         "single", "subject", "isolated", "plain", "dark", "navy", "blue", "background", "centered", "photo", "picture"}
+
+
+def _query(prompt, n=5):
+    """English खोज-शब्द (बेकार शब्द हटाकर, अधिकतम n)।"""
+    ws = [w for w in re.sub(r"[^A-Za-z0-9 ]", " ", str(prompt or "")).split() if w.lower() not in _STOP]
+    return " ".join(ws[:n])
+
+
+def _commons_image(prompt, out):
+    """Wikimedia Commons (बिना key) — फ़ाइल-खोज, बेमेल फ़ाइलें (नक्शे/लोगो/चार्ट/SVG) छोड़कर पहली फ़ोटो।"""
+    q = _query(prompt)
+    if not q: return None
+    r = requests.get("https://commons.wikimedia.org/w/api.php", timeout=NET_TIMEOUT, headers=_UA,
+                     params={"action": "query", "format": "json", "generator": "search", "gsrsearch": f"filetype:bitmap {q}",
+                             "gsrnamespace": 6, "gsrlimit": 6, "prop": "imageinfo", "iiprop": "url|mime", "iiurlwidth": 800}).json()
+    pages = sorted((r.get("query", {}).get("pages", {}) or {}).values(), key=lambda p: p.get("index", 9))
+    for pg in pages:
+        ii = (pg.get("imageinfo") or [{}])[0]
+        u = ii.get("thumburl") or ii.get("url", "")
+        if not u or _BAD_FILE.search(pg.get("title", "") + " " + u): continue
+        if not str(ii.get("mime", "image/jpeg")).startswith(("image/jpeg", "image/png", "image/webp")): continue
+        if _save_square(u, out): return out
+    return None
+
+
+def _openverse_image(prompt, out):
+    """Openverse (CC लाइसेंस तस्वीरें, बिना key)।"""
+    q = _query(prompt)
+    if not q: return None
+    r = requests.get("https://api.openverse.org/v1/images/", timeout=NET_TIMEOUT, headers=_UA,
+                     params={"q": q, "page_size": 5, "mature": "false"}).json()
+    for res in (r.get("results") or [])[:5]:
+        u = res.get("thumbnail") or res.get("url")
+        if not u or _BAD_FILE.search(str(res.get("title", "")) + " " + u): continue
+        if _save_square(u, out): return out
+    return None
+
+
+_HI_STOP = set("का की के को में से है हैं था थी थे और या पर कौन कौन-सा कौन-सी कौनसा किस किसे किसने किसको क्या कब कहाँ कहां "
+               "कैसे कितने कितना निम्न निम्नलिखित सबसे अधिक कम होता होती होते गया गई गए किया द्वारा लिए एक यह वह इस उस "
+               "भारत भारतीय प्रश्न सही उत्तर बताइए देता देती देते जाता जाती जाते".split())
+
+
+def _hiwiki_image(text, out):
+    """हिंदी प्रश्न के मुख्य शब्दों से हिंदी Wikipedia पेज की मुख्य तस्वीर (AI/English विषय न मिले तब)।"""
+    words = [w for w in re.findall(r"[\u0900-\u097F]+(?:-[\u0900-\u097F]+)?", str(text or "")) if w not in _HI_STOP and len(w) > 1]
+    if not words: return None
+    def ok(pg):   # पेज के शीर्षक में प्रश्न का कोई मुख्य शब्द हो, वरना बेमेल तस्वीर (जैसे फल की दुकान)
+        t = pg.get("title", "").replace("-", " ")
+        return any(w.replace("-", " ") in t for w in words[:4] if len(w) > 2)
+    for q in (" ".join(words[:4]), " ".join(words[:2])):
+        r = requests.get("https://hi.wikipedia.org/w/api.php", timeout=NET_TIMEOUT, headers=_UA,
+                         params={"action": "query", "format": "json", "generator": "search", "gsrsearch": q, "gsrlimit": 5,
+                                 "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": 800}).json()
+        for pg in sorted((r.get("query", {}).get("pages", {}) or {}).values(), key=lambda p: p.get("index", 9)):
+            u = (pg.get("thumbnail") or {}).get("source", "")
+            if u and ok(pg) and not _BAD_FILE.search(u) and _save_square(u, out): return out
+    return None
+
+
+# ---- प्रश्न के अनुसार दाएँ तस्वीर (सभी 8 थीम + Shorts) ----
+IMG_CACHE = os.path.join(os.environ.get("DATA_DIR", "data"), "img_cache")
+
+
+def slide_image(s, out, theme=None):
+    """एक स्लाइड/प्रश्न की दाएँ वाली तस्वीर — कभी fail नहीं होती।
+    विषय: image_prompt (English) → AI से छोटा English विषय → प्रश्न के अंग्रेज़ी शब्द; फिर get_image की सब स्रोत;
+    डिस्क cache (data/img_cache, विषय के हिसाब से); कुछ न मिले/कोई गड़बड़ हो तो थीम का विषय-चिह्न (slidethemes.emblem)।
+    s['pic_source'] में लिखता है: 'cache' | 'net' | 'emblem'।"""
+    import hashlib
+    try:
+        subj = slide_subject(s)
+        hi = s.get("question") or s.get("heading") or s.get("hi") or ""
+        ck = hashlib.md5((subj or hi or "?").strip().lower().encode()).hexdigest()[:16]
+        cp = os.path.join(IMG_CACHE, ck + ".jpg")
+        if os.path.exists(cp) and os.path.getsize(cp) > 1000:
+            shutil.copy(cp, out); s["pic_source"] = "cache"; return out
+        got = None
+        if subj:
+            got = get_image(subj + ", single subject isolated on plain dark navy blue background, centered", out,
+                            wq=subj, hi=hi, blank=False)
+        elif hi:
+            got = _hiwiki_image(hi, out)
+        if got and os.path.exists(got):
+            try:
+                os.makedirs(IMG_CACHE, exist_ok=True); shutil.copy(got, cp)
+            except Exception: pass
+            s["pic_source"] = "net"; return got
+    except Exception as e:
+        print("slide_image err", str(e)[:200])
+    import slidethemes
+    try: slidethemes.emblem(theme or s.get("_theme") or slidethemes.DEFAULT, out)
+    except Exception:
+        from PIL import Image
+        Image.new("RGB", (768, 768), "#1a2e7c").save(out)
+    s["pic_source"] = "emblem"
     return out
 
 
@@ -692,10 +833,11 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
         if s.get("pic_path") and os.path.exists(s["pic_path"]):
             src = s["pic_path"]                             # पहले से दी गई तस्वीर (नमूना वीडियो)
         else:
-            base = slide_subject(s)
-            src = get_image(base + ", single subject isolated on plain dark navy blue background, centered",
-                            f"{wd}/p{i}.jpg", wq=base)
-        academy.ring_pic(src, f"{wd}/r{i}.png", theme)
+            src = slide_image(s, f"{wd}/p{i}.jpg", theme)       # प्रश्न के अनुसार तस्वीर; न मिले तो थीम-चिह्न
+        try: academy.ring_pic(src, f"{wd}/r{i}.png", theme)
+        except Exception:                                    # टूटी फ़ाइल → थीम-चिह्न (वीडियो कभी न रुके)
+            import slidethemes
+            academy.ring_pic(slidethemes.emblem(theme, f"{wd}/e{i}.jpg"), f"{wd}/r{i}.png", theme)
     need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
     if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")
     _pool(pic, need, IMG_WORKERS, progress, "🖼 तस्वीर", 25)

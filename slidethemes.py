@@ -349,6 +349,12 @@ SAMPLES = {
 }
 
 
+# नमूना प्रश्न की दाएँ वाली तस्वीर का English विषय (उत्तर न बताए)
+SAMPLE_PICS = {"base": "Indian wildlife in forest", "sahitya": "old Hindi manuscript book", "itihas": "Fort St. George Chennai",
+               "rajniti": "Constitution of India", "arth": "Indian rupee coins", "ganit": "number nine divisibility on chalkboard",
+               "vigyan": "light beam through glass prism", "classic": "colorful birds of India"}
+
+
 def demo_script(key):
     """एक थीम का छोटा नमूना: शीर्षक स्लाइड + 1 MCQ (विकल्प → उत्तर → व्याख्या)। लगभग 15-25 सेकंड।"""
     t = get(key)
@@ -358,7 +364,8 @@ def demo_script(key):
                 {"kind": "intro", "series": series, "title": topic, "heading": topic, "parts": [],
                  "narration": f"यह {t['name'].split(' (')[0]} थीम का नमूना है।"},
                 {"kind": "mcq", "qno": 1, "question": q, "options": opts, "answer_letter": ans, "part": series,
-                 "explain": explain[:2] if key == "ganit" else explain[:1], "remember": rem, "reuse_pic": True, "no_countdown": True}]}
+                 "image_prompt": SAMPLE_PICS.get(key, ""),
+                 "explain": explain[:2] if key == "ganit" else explain[:1], "remember": rem, "no_countdown": True}]}
 
 
 def emblem(key, out, size=768):
@@ -398,8 +405,18 @@ def _has(ch):
 _CMAP = None
 
 
-def preview(key, out, wd=None):
-    """थीम की झलक: शीर्षक, प्रश्न, सही उत्तर और व्याख्या — 2x2 (1280x720 JPG)।"""
+def question_pic(slide, key, out, net=True):
+    """प्रश्न के अनुसार दाएँ वाली तस्वीर (media.slide_image); net=False या कोई गड़बड़ → थीम-चिह्न।"""
+    if net:
+        try:
+            import media
+            return media.slide_image(slide, out, key)
+        except Exception: traceback.print_exc()
+    return emblem(key, out)
+
+
+def preview(key, out, wd=None, net=True):
+    """थीम की झलक: शीर्षक, प्रश्न (दाएँ प्रश्न की तस्वीर), सही उत्तर और व्याख्या — 2x2 (1280x720 JPG)।"""
     import tempfile
     from PIL import Image
     import academy
@@ -408,10 +425,11 @@ def preview(key, out, wd=None):
     t1, mc = sc["slides"]
     for s in sc["slides"]: s["_theme"] = key
     pic = academy.ring_pic(emblem(key, f"{wd}/{key}_e.jpg"), f"{wd}/{key}_r.png", key)
+    qpic = academy.ring_pic(question_pic(mc, key, f"{wd}/{key}_q.jpg", net), f"{wd}/{key}_qr.png", key)
     shots = [academy.render(t1, sc["chapter_label"], f"{wd}/{key}_1.png", {"n": 0}),
              academy.render(mc, sc["chapter_label"], f"{wd}/{key}_2.png", {"o": 4}),
              academy.render(mc, sc["chapter_label"], f"{wd}/{key}_3.png", {"o": 4, "ans": 1, "n": 2, "rem": 1})]
-    shots = [academy.compose_frame(s, pic, key, f"{s[:-4]}_f.png") for s in shots]
+    shots = [academy.compose_frame(s, p, key, f"{s[:-4]}_f.png") for s, p in zip(shots, (pic, qpic, qpic))]
     g = Image.new("RGB", (1280, 720), get(key)["bg"][0])
     for i, s in enumerate(shots):
         g.paste(Image.open(s).convert("RGB").resize((640, 360), Image.LANCZOS), ((i % 2) * 640, (i // 2) * 360))
@@ -442,7 +460,8 @@ def make_demo(key, voice="arjun", progress=None, rate="+20%"):
     import media
     sc = demo_script(key)
     wd_pic = __import__("tempfile").mkdtemp(prefix="demo_")
-    pic = emblem(key, f"{wd_pic}/emblem.jpg")
-    for s in sc["slides"]: s["pic_path"] = pic
+    intro, mc = sc["slides"]
+    intro["pic_path"] = emblem(key, f"{wd_pic}/emblem.jpg")             # परिचय: विषय-चिह्न
+    mc["pic_path"] = question_pic(mc, key, f"{wd_pic}/q.jpg")           # प्रश्न: उसी प्रश्न की तस्वीर
     out, _full, _wd = media.make_any_video(sc, style="slides", voice=voice, rate=rate, progress=progress, shrink=True)
     return out, sc

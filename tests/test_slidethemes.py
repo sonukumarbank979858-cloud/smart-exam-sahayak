@@ -117,7 +117,7 @@ class Render(unittest.TestCase):
     def test_preview_and_picture_shapes(self):
         wd = tempfile.mkdtemp()
         for k in ("base", "itihas"):
-            p = st.preview(k, f"{wd}/{k}.jpg")
+            p = st.preview(k, f"{wd}/{k}.jpg", net=False)
             self.assertEqual(Image.open(p).size, (1280, 720))
         r = Image.open(academy.ring_pic(st.emblem("ganit", f"{wd}/e.jpg"), f"{wd}/r.png", "ganit"))
         self.assertEqual(r.size, (academy.P(academy.CARD[2]),) * 2)                      # card थीम: चौकोर कार्ड
@@ -166,12 +166,13 @@ class Pipeline(unittest.TestCase):
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg नहीं")
     def test_demo_video_is_real_mp4(self):
         import media
-        old = media.tts
+        old, old_si = media.tts, media.slide_image
         media.tts = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no tts offline"))   # आवाज़ न बने → चुप ऑडियो
+        media.slide_image = lambda s, out, theme=None: st.emblem(theme, out)                  # नेटवर्क नहीं
         try:
             out, sc = st.make_demo("ganit")
         finally:
-            media.tts = old
+            media.tts, media.slide_image = old, old_si
         self.assertTrue(os.path.exists(out))
         info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", out],
                                          capture_output=True, text=True).stdout)
