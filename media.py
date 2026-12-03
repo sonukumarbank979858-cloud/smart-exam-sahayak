@@ -667,22 +667,35 @@ def _pool(fn, items, workers, progress=None, label="", every=50):
 
 def _academy_video(script, wd, voice, rate, progress, rawfh):
     """चैनल-शैली वाला लंबा वीडियो, तेज़: आवाज़ें और तस्वीरें साथ-साथ, फिर हर कदम की क्लिप कई CPU पर।"""
-    import academy
+    import academy, slidethemes
     slides, title = script["slides"], script.get("title", "")
     chap = script.get("chapter_label", title.split("|")[0].strip())
+    theme = slidethemes.choose(script)                      # विषय के अनुसार थीम (पहले से तय हो तो वही)
+    academy.set_wd_theme(wd, theme)
     for s in slides:
         if s.get("kind") not in ("intro", "section"): s.setdefault("part", script.get("part", ""))
+        s["_theme"] = theme
     steps = [academy.steps(s) for s in slides]
     jobs = [(i, j, say) for i, st in enumerate(steps, 1) for j, (_, say, _) in enumerate(st)]
     if progress: progress(f"🎙 {len(jobs)} आवाज़-टुकड़े बन रहे हैं (Arjun)…")
-    _pool(lambda x: tts(x[2], f"{wd}/a{x[0]}_{x[1]}.mp3", voice, rate), jobs, TTS_WORKERS, progress, "🎙 आवाज़", 100)
+
+    def say1(x):
+        out = f"{wd}/a{x[0]}_{x[1]}.mp3"
+        try: return tts(x[2], out, voice, rate)
+        except Exception:
+            if not script.get("allow_silent"): raise
+            return silent_audio(x[2], out)                 # नमूना वीडियो: आवाज़ न बने तो चुप ऑडियो (समय वही)
+    _pool(say1, jobs, TTS_WORKERS, progress, "🎙 आवाज़", 100)
 
     def pic(i):
         s = slides[i - 1]
-        base = slide_subject(s)
-        src = get_image(base + ", single subject isolated on plain dark navy blue background, centered",
-                        f"{wd}/p{i}.jpg", wq=base)
-        academy.ring_pic(src, f"{wd}/r{i}.png")
+        if s.get("pic_path") and os.path.exists(s["pic_path"]):
+            src = s["pic_path"]                             # पहले से दी गई तस्वीर (नमूना वीडियो)
+        else:
+            base = slide_subject(s)
+            src = get_image(base + ", single subject isolated on plain dark navy blue background, centered",
+                            f"{wd}/p{i}.jpg", wq=base)
+        academy.ring_pic(src, f"{wd}/r{i}.png", theme)
     need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
     if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")
     _pool(pic, need, IMG_WORKERS, progress, "🖼 तस्वीर", 25)
@@ -713,6 +726,13 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
     return [c[4] for c in cjobs], t0
 
 
+def silent_audio(text, out, wps=2.4):
+    """बोलने जितनी लंबी चुप आवाज़ (TTS न चले तब नमूना वीडियो के लिए)।"""
+    d = max(1.2, len(str(text).split()) / wps)
+    run(["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", f"{d:.2f}", "-c:a", "libmp3lame", "-b:a", "64k", out])
+    return out
+
+
 def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=None, shrink=False):
     """style: 'slides' (channel-style text + ring picture) or 'story' (full-screen picture + caption).
     वीडियो असली 1080p (VIDEO_RES) में। लंबे (1.5 घंटे) वीडियो के लिए: आवाज़ें/तस्वीरें/क्लिप साथ-साथ बनती हैं,
@@ -727,6 +747,11 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
     rawfh = open(raw, "wb") if style != "story" else None
     started = time.time()
     if style != "story":
+        try:
+            import slidethemes, agent
+            slidethemes.choose(script, ai=agent.simple)
+            if progress: progress(f"🎨 स्लाइड थीम: {slidethemes.get(script['theme'])['name']} ({script.get('theme_why', '')})")
+        except Exception: traceback.print_exc()
         clips, t0 = _academy_video(script, wd, voice, rate, progress, rawfh)
     for i, s in enumerate(slides if style == "story" else [], 1):
         if progress and (i == 1 or i % 20 == 0):
@@ -778,7 +803,7 @@ THUMB_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{
  color:#fff; font-size:34px; font-weight:800; padding:10px 24px; border-radius:10px }}"""
 
 
-def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None):
+def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None, theme=None):
     """चैनल जैसी थंबनेल: बाएँ-दाएँ AI तस्वीरें, अध्याय रिबन, बड़ा पीला शीर्षक, English उपशीर्षक, MCQ बॉक्स, परीक्षा पट्टी, 100% सील।"""
     import thumb
     info = {}
@@ -801,7 +826,7 @@ def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None):
             "slides": dict(band="फटाफट रिवीज़न", boxes=("MCQ", "Important|Questions"))}.get(kind, {})
     badge = thumb.badge_text(topic, info.get("subject", "")) if badge is None else badge
     return thumb.make(clean, f"{wd}/thumb.jpg", en=(info.get("en") or "")[:40],
-                      chapter=f"अध्याय {m_.group(2)}" if m_ else "", pics=pics, badge=badge, **opts)
+                      chapter=f"अध्याय {m_.group(2)}" if m_ else "", pics=pics, badge=badge, theme=theme, **opts)
 
 
 def thumbnail(title, pic, out_png, tag="ONE SHOT"):

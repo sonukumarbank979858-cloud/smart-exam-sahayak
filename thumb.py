@@ -133,14 +133,24 @@ def save_jpg(img, out, limit=2 * 1024 * 1024):
 def make(title, out, en="", chapter="", pics=(), band="संपूर्ण हिंदी व्याख्या",
          boxes=("MCQ", "Short & Long|Question Answer"),
          exams="SSC • Railway • Police • UPSC • BPSC", bottom="सभी प्रतियोगी परीक्षाओं के लिए महत्वपूर्ण",
-         seal=("100%", "Exam Oriented"), badge=""):
+         seal=("100%", "Exam Oriented"), badge="", theme=None):
+    """theme = slidethemes की key: पृष्ठभूमि/चमक/रिबन/पट्टी के रंग उसी विषय-थीम के (बाक़ी डिज़ाइन वही)।"""
+    pal = None
+    if theme:
+        try:
+            import slidethemes
+            pal = slidethemes.get(theme)["thumb"]
+        except Exception: pal = None
     img = Image.new("RGBA", (W, H))
     d = ImageDraw.Draw(img)
-    for y in range(H):   # navy background
+    if pal:
+        a = tuple(int(pal[0][i:i + 2], 16) for i in (1, 3, 5)); b = tuple(int(pal[1][i:i + 2], 16) for i in (1, 3, 5))
+    for y in range(H):   # navy background (या थीम के रंग)
         t = y / H
-        d.line([(0, y), (W, y)], fill=(int(8 + 10 * t), int(22 + 25 * t), int(70 + 60 * t), 255))
+        if pal: d.line([(0, y), (W, y)], fill=tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3)) + (255,))
+        else: d.line([(0, y), (W, y)], fill=(int(8 + 10 * t), int(22 + 25 * t), int(70 + 60 * t), 255))
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse((340, 40, 940, 560), fill=(40, 110, 255, 110))
+    ImageDraw.Draw(glow).ellipse((340, 40, 940, 560), fill=pal[2] if pal else (40, 110, 255, 110))
     img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(90)))
     pics = list(pics) + [None, None]
     if pics[0]: side_pic(img, pics[0], True)
@@ -154,7 +164,7 @@ def make(title, out, en="", chapter="", pics=(), band="संपूर्ण ह
     tag = chapter or "ONE SHOT"
     f = font(58, "hi")
     w = d.textlength(tag, font=f)
-    pill(img, (cx - w / 2 - 40, y + 6, cx + w / 2 + 40, y + 92), "#c8102e", "#ffd54f", 14, 5)
+    pill(img, (cx - w / 2 - 40, y + 6, cx + w / 2 + 40, y + 92), pal[3] if pal else "#c8102e", "#ffd54f", 14, 5)
     ctext(img, cx, y - 2, tag, f, "#ffffff", 2, "#7a0010")
     y += 100
     # 2) big yellow Hindi title (1–2 lines)
@@ -175,7 +185,7 @@ def make(title, out, en="", chapter="", pics=(), band="संपूर्ण ह
     if band:
         f = fit(d, band, "hi", 560, 52, 28)
         w = d.textlength(band, font=f)
-        pill(img, (cx - w / 2 - 34, y, cx + w / 2 + 34, y + 70), "#d50000", "#ffcc80", 12, 3)
+        pill(img, (cx - w / 2 - 34, y, cx + w / 2 + 34, y + 70), pal[4] if pal else "#d50000", "#ffcc80", 12, 3)
         ctext(img, cx, y - 4, band, f, "#ffffff", 2, "#5a0000")
         y += 82
     # 5) MCQ + Short & Long boxes

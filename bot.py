@@ -3,6 +3,7 @@ AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Ge
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
 import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot, quiz
+import slidethemes
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -51,6 +52,8 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "  मेरी जानकारी (एक बार भरें) · मेरी जानकारी दिखाओ · बदलो मोबाइल 98xxxxxxxx · मेरी जानकारी मिटाओ\n"
         "  RTPS जाति प्रमाण पत्र बनाओ · RTPS आय प्रमाण पत्र बनाओ · RTPS निवास प्रमाण पत्र बनाओ · RTPS स्थिति <आवेदन संख्या>\n"
         "  (captcha/OTP आपसे पूछूँगा, अपलोड और final submit से पहले आपकी 'हाँ' लूँगा; काग़ज़ काम के बाद मिटा दूँगा)\n"
+        "• स्लाइड थीम (विषय के अनुसार डिज़ाइन, अपने-आप): /theme (स्थिति) · /theme list (हर थीम की झलक)\n"
+        "  /theme गणित · थीम इतिहास (हमेशा यही) · /theme auto (विषय देखकर) · /theme demo / थीम नमूना (हर थीम का छोटा वीडियो) · /theme demo गणित\n"
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
@@ -210,7 +213,7 @@ def produce(chat, kind, topic, n=None, auto=False):
     series = next((x.get("series", "") for x in sc.get("slides", []) if x.get("kind") == "intro"), "")
     try:
         badge = __import__("thumb").badge_text(topic, series) or None   # None = AI के बताए विषय से
-        th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge)
+        th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge, theme=sc.get("theme"))
         with open(th, "rb") as f:
             tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
@@ -664,9 +667,74 @@ def form_task(chat, arg, msg=None):
     return send_html(chat, agent.run(io, FORM_TASK.format(url=url, what=what.strip() or "जो फ़ॉर्म पेज पर है"), chat, max_steps=60))
 
 
+# ---------------- विषय के अनुसार स्लाइड थीम (दिन 10, अतिरिक्त) ----------------
+_DEMO_LOCK = threading.Lock()
+
+
+def send_theme_previews(chat):
+    send(chat, "🖼 हर थीम की झलक भेज रहा हूँ (शीर्षक · प्रश्न · सही उत्तर)…")
+    for k, t in slidethemes.THEMES.items():
+        try:
+            p = slidethemes.preview(k, f"/tmp/theme_{k}.jpg")
+            with open(p, "rb") as f:
+                tg("sendPhoto", data={"chat_id": chat, "caption": f"🎨 {t['name']} — {t['subject']}\n/theme {k}"},
+                   files={"photo": (f"theme_{k}.jpg", f)})
+        except Exception as e:
+            traceback.print_exc(); send(chat, f"⚠️ {t['name']} की झलक नहीं बनी: {e}")
+
+
+def theme_demos(chat, keys=None, auto=False):
+    """असली वीडियो-pipeline (media.make_any_video) से हर थीम का छोटा नमूना वीडियो, एक-एक करके।"""
+    if not _DEMO_LOCK.acquire(blocking=False):
+        return send(chat, "⏳ थीम नमूने पहले से बन रहे हैं, पूरे होते ही यहीं आएँगे।")
+    try:
+        keys = keys or list(slidethemes.THEMES)
+        send(chat, ("🎨 नई सुविधा: अब वीडियो की स्लाइडें विषय के अनुसार अलग डिज़ाइन में बनेंगी। " if auto else "") +
+             f"🎬 {len(keys)} थीम के नमूना वीडियो बना रहा हूँ (हर एक लगभग 20 सेकंड)…")
+        for i, k in enumerate(keys, 1):
+            t = slidethemes.get(k)
+            try:
+                out, _sc = slidethemes.make_demo(k)
+                send_file(chat, out, "sendVideo", "video", f"🎨 थीम {i}/{len(keys)}: {t['name']} — {t['subject']}\nचुनने के लिए: /theme {k}")
+            except Exception as e:
+                traceback.print_exc(); send(chat, f"⚠️ {t['name']} का नमूना नहीं बना: {e}")
+        send(chat, "✅ नमूने पूरे। अपने-आप चुनाव के लिए: /theme auto · कोई एक तय करने के लिए: /theme गणित")
+    finally:
+        _DEMO_LOCK.release()
+
+
+def theme_handle(chat, text):
+    """/theme … या थीम … — संभाला तो True।"""
+    cmd = slidethemes.parse(text)
+    if not cmd: return False
+    act, arg = cmd
+    if act == "status": send(chat, slidethemes.status_text())
+    elif act == "list": send_theme_previews(chat)
+    elif act == "auto":
+        slidethemes.set_mode("auto"); send(chat, "✅ थीम अब अपने-आप: हर वीडियो के विषय (शीर्षक/टॉपिक/स्क्रिप्ट) से चुनी जाएगी।")
+    elif act == "set":
+        slidethemes.set_mode(arg); t = slidethemes.get(arg)
+        send(chat, f"✅ अब हर वीडियो इस थीम में बनेगा: {t['name']}\nवापस अपने-आप करने के लिए: /theme auto")
+    elif act == "demo":
+        threading.Thread(target=theme_demos, args=(chat, [arg] if arg else None), daemon=True).start()
+    else:
+        send(chat, f"'{arg}' नाम की थीम नहीं मिली।\n\n{slidethemes.names_text()}")
+    return True
+
+
+def theme_demo_once():
+    """इस बदलाव के बाद पहली बार चालू होने पर नमूने OWNER को एक बार अपने-आप (Drive पर निशान, ताकि दोबारा नहीं)।"""
+    if not gdrive.enabled(): return            # निशान सहेजने की जगह नहीं तो हर run में दोहराने का ख़तरा — छोड़ो
+    p = slidethemes.pref()
+    if p.get("demo_sent") == slidethemes.DEMO_VERSION: return
+    p["demo_sent"] = slidethemes.DEMO_VERSION
+    slidethemes.save_pref()                    # पहले निशान, फिर भेजो — बीच में रुके तब भी दोबारा नहीं
+    theme_demos(OWNER, auto=True)
+
+
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
-    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help|form|vidinfo)\b", text, re.I):
+    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help|form|vidinfo|theme)\b", text, re.I):
         text = "/" + text  # स्लैश भूल गए तो भी कमांड चले
     if text.startswith("/id"):
         return send(chat, f"आपका ID: {uid}")
@@ -687,6 +755,8 @@ def handle(msg):
         return send(chat, "✅ याद कर लिया।")
     if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
         return send(chat, HELP)
+    if theme_handle(chat, text):
+        return
     if quiz_handle(chat, text):
         return
     if rtps_handle(chat, text):
@@ -924,6 +994,7 @@ def main():
     selftest()
     # रिमाइंडर अलग thread में: लंबा वीडियो बनते समय भी समय पर जाएँ; bot बंद रहते छूटे हुए अभी 'देर से' जाएँगे
     threading.Thread(target=reminders.loop, args=(send, alarm_voice), daemon=True).start()
+    threading.Thread(target=theme_demo_once, daemon=True).start()   # थीम नमूने: सिर्फ़ एक बार
     end = time.time() + RUN_SECONDS
     job = _pending()
     if job and job.get("topic"):                      # पिछले run से बचा वीडियो — सबसे पहले

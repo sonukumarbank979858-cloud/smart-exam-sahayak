@@ -1,6 +1,8 @@
-"""Smart Exam Academy चैनल जैसी स्लाइडें (स्क्रीनशॉट से सीखी शैली)।
-लाल ऊपरी पट्टी (सुनहरी किनारी) · पीला 'भाग' बटन · 'English = हिंदी' शीर्षक · MCQ के 4 डिब्बे (सही = हरा ✓)
-· प्रश्न-बॉक्स · गोल घेरे में तैरती तस्वीर · तारे जैसे बिंदु · नीचे चलती लाल पट्टी + पीला 'ऐप डाउनलोड करें' ब्लॉक।"""
+"""Smart Exam Academy चैनल जैसी स्लाइडें — अब विषय के अनुसार थीम (slidethemes.py) के साथ।
+हर स्लाइड (शीर्षक, प्रश्न, विकल्प, सही उत्तर, व्याख्या, अंत) थीम के रंग/सजावट से बनती है।
+'card' लेआउट = चैनल के अपने वीडियो जैसा: बायाँ पैनल, दाएँ तस्वीर-कार्ड + 'सोचिए…' डिब्बा, लाल प्रश्न-बटन,
+पीले A/B/C/D, बोली जा रही लाइन पीली + लहरदार रेखा, अलग 'सही उत्तर' दृश्य, हरा 'याद रखें' डिब्बा।
+'ring' लेआउट = ऊपर रंगीन पट्टी, गोल घेरे में तैरती तस्वीर, 2x2 विकल्प। नीचे हमेशा चलती पट्टी + 'ऐप डाउनलोड करें'।"""
 import math, os, random, re, subprocess
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 from thumb import font as _font
@@ -49,12 +51,13 @@ W, H = 1280, 720
 RING = (1010, 372, 215)            # centre x, y, radius
 PIC = 390                          # picture size inside the ring
 BAR_Y = 672
-TICKER = ["स्मार्ट एग्ज़ाम अकैडमी", "वीडियो अच्छा लगे तो लाइक, शेयर और सब्सक्राइब करें", "ऑनलाइन टेस्ट",
+TICKER = ["स्मार्ट एग्ज़ाम अकैडमी", "यूट्यूब: @SmartExamAcademy", "वीडियो अच्छा लगे तो लाइक, शेयर और सब्सक्राइब करें", "ऑनलाइन टेस्ट",
           "पूरी तैयारी एक ही ऐप में", "ऐप डाउनलोड करने का लिंक चैनल के डिस्क्रिप्शन में"]
 YEL, LBLUE, WHITE = "#ffd54f", "#6fd0ff", "#ffffff"
 FPS = 25
 MCQ_THINK = float(os.environ.get("MCQ_THINK", "1"))   # "तीन… दो… एक…" के बाद अतिरिक्त ठहराव (सेकंड)
 TTS_WPS = float(os.environ.get("TTS_WPS", "2.4"))     # Arjun आवाज़: लगभग इतने शब्द प्रति सेकंड (अनुमान के लिए)
+
 
 
 def run(cmd):
@@ -72,67 +75,334 @@ def wrap(d, text, f, width):
     return out
 
 
-def _bg():
-    if "bg" in _strip: return _strip["bg"].copy()
+# ============================================================ थीम (slidethemes.py)
+import slidethemes as _st
+
+_WD_THEME = {}                     # वीडियो का काम-फ़ोल्डर → थीम (ticker/तस्वीर की जगह के लिए)
+
+
+def set_wd_theme(wd, key):
+    _WD_THEME[wd] = key if key in _st.THEMES else _st.DEFAULT
+
+
+def theme_of(slide=None, wd=None):
+    k = (slide or {}).get("_theme") or (_WD_THEME.get(wd) if wd else None) or _st.DEFAULT
+    return _st.get(k)
+
+
+# card लेआउट (चैनल के अपने वीडियो जैसा): बायाँ पैनल + दाएँ तस्वीर-कार्ड + टिप डिब्बा
+PANEL = (28, 96, 940, 644)
+CARD = (964, 100, 288)              # तस्वीर: x, y, आकार
+TIP = (962, 408, 1254, 590)
+
+
+def geom(t):
+    if t["layout"] == "card":
+        return dict(x=50, w=862, top=112, lim=PANEL[3] - 14)
+    return dict(x=48, w=690, top=128, lim=BAR_Y - 12)
+
+
+def pic_pos(t):
+    """(x, y, आकार, तैरना?) — डिज़ाइन (720p) के माप में।"""
+    if t["layout"] == "card": return CARD[0], CARD[1], CARD[2], False
+    cx, cy, _ = RING
+    return cx - PIC // 2, cy - PIC // 2, PIC, True
+
+
+def _rgba(h, a):
+    h = h.lstrip("#"); return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) + (a,)
+
+
+def _layer(img, fn, blur=0):
+    lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    fn(_SD(lay))
+    if blur: lay = lay.filter(ImageFilter.GaussianBlur(P(blur)))
+    img.alpha_composite(lay)
+
+
+def _bg(t=None):
+    t = t or _st.get()
+    key = ("bg", t["key"])
+    if key in _strip: return _strip[key].copy()
     img = Image.new("RGBA", (OW, OH))
     rd = ImageDraw.Draw(img)
+    a, b = _st._c(t["bg"][0]), _st._c(t["bg"][1])
     for y in range(OH):
-        t = y / OH
-        rd.line([(0, y), (OW, y)], fill=(int(14 + 6 * t), int(32 + 14 * t), int(72 + 34 * t), 255))
-    glow = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
-    cx, cy, r = RING
-    _SD(glow).ellipse((cx - r - 40, cy - r - 40, cx + r + 40, cy + r + 40), fill=(40, 90, 170, 90))
-    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(P(70))))
-    d = _SD(img)
+        k = y / OH
+        rd.line([(0, y), (OW, y)], fill=tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3)) + (255,))
+    pat = t["pattern"]
     rnd = random.Random(7)
-    for _ in range(46):            # floating dots
-        x, y = rnd.randint(760, 1260), rnd.randint(70, 660)
-        s = rnd.choice([2, 3, 3, 4, 5])
-        a = rnd.randint(90, 230)
-        d.ellipse((x - s, y - s, x + s, y + s), fill=(190, 215, 255, a))
-    # rings (broken arcs like the channel)
-    d.arc((cx - r, cy - r, cx + r, cy + r), 200, 520, fill=(90, 160, 220, 255), width=3)
-    d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 250, 330, fill=(110, 180, 235, 230), width=3)
-    d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 80, 150, fill=(110, 180, 235, 230), width=3)
-    _strip["bg"] = img
+    if pat == "stars":                                   # पुरानी शैली: चमक + तारे + टूटे घेरे
+        cx, cy, r = RING
+        _layer(img, lambda d: d.ellipse((cx - r - 40, cy - r - 40, cx + r + 40, cy + r + 40), fill=(40, 90, 170, 90)), 70)
+        d = _SD(img)
+        for _ in range(46):
+            x, y, s = rnd.randint(760, 1260), rnd.randint(70, 660), rnd.choice([2, 3, 3, 4, 5])
+            d.ellipse((x - s, y - s, x + s, y + s), fill=(190, 215, 255, rnd.randint(90, 230)))
+    elif pat == "heritage":                              # धरोहर: सुनहरी दोहरी किनारी, कोनों पर फूल, जाली
+        def jaali(d):
+            for gx in range(780, 1280, 44):
+                for gy in range(80, 660, 44):
+                    d.polygon([(gx, gy - 14), (gx + 14, gy), (gx, gy + 14), (gx - 14, gy)], outline=_rgba(t["deco"], 40), width=2)
+        _layer(img, jaali)
+        cx, cy, r = RING
+        _layer(img, lambda d: d.ellipse((cx - r - 30, cy - r - 30, cx + r + 30, cy + r + 30), fill=_rgba("#e8a040", 70)), 60)
+        d = _SD(img)
+        d.rectangle((6, 6, 1274, BAR_Y - 4), outline=t["frame"], width=3)
+        d.rectangle((14, 70, 1266, BAR_Y - 12), outline=_rgba(t["frame"], 120), width=1)
+        for x, y in ((14, 70), (1266, 70), (14, BAR_Y - 12), (1266, BAR_Y - 12)):
+            for ang in range(0, 360, 45):
+                ox, oy = x + 10 * math.cos(math.radians(ang)), y + 10 * math.sin(math.radians(ang))
+                d.ellipse((ox - 5, oy - 5, ox + 5, oy + 5), fill=t["frame"])
+            d.ellipse((x - 5, y - 5, x + 5, y + 5), fill=t["hl"])
+    elif pat == "fresh":                                 # ताज़ा: हल्के घेरे + अणु/षट्भुज
+        def soft(d):
+            d.ellipse((880, 120, 1240, 480), fill=_rgba("#bdeee3", 160))
+            d.ellipse((1060, 380, 1300, 620), fill=_rgba("#ffe1cf", 150))
+            d.ellipse((-120, 520, 220, 860), fill=_rgba("#c9f0e6", 120))
+        _layer(img, soft, 40)
+        def hexes(d):
+            for i, (hx, hy) in enumerate(((800, 120), (842, 144), (800, 168), (1220, 600), (1178, 624))):
+                pts = [(hx + 22 * math.cos(math.radians(60 * k)), hy + 22 * math.sin(math.radians(60 * k))) for k in range(6)]
+                d.polygon(pts, outline=_rgba(t["deco"], 200), width=2)
+            for (x1, y1), (x2, y2) in (((1200, 110), (1250, 150)), ((1250, 150), (1240, 210))):
+                d.line((x1, y1, x2, y2), fill=_rgba(t["deco"], 220), width=3)
+            for x, y, s in ((1200, 110, 9), (1250, 150, 12), (1240, 210, 8)):
+                d.ellipse((x - s, y - s, x + s, y + s), fill=_rgba("#ff9a6a" if s == 12 else "#5cc3b0", 230))
+        _layer(img, hexes)
+    elif pat == "chart":                                 # चार्ट: हल्की ग्रिड
+        def grid(d):
+            for x in range(0, 1281, 40): d.line((x, 0, x, BAR_Y), fill=_rgba(t["deco"], 22), width=1)
+            for y in range(0, BAR_Y, 40): d.line((0, y, 1280, y), fill=_rgba(t["deco"], 22), width=1)
+        _layer(img, grid)
+    elif pat == "dots":                                  # मूल: हल्की चमक
+        _layer(img, lambda d: d.ellipse((860, 40, 1300, 480), fill=(40, 80, 200, 60)), 80)
+    # ---- स्थिर ढाँचा: पैनल, तस्वीर-फ़्रेम, घेरे ----
+    d = _SD(img)
+    if t["layout"] == "card":
+        x0, y0, x1, y1 = PANEL
+        if pat == "board":                               # लकड़ी का फ़्रेम + ब्लैकबोर्ड
+            d.rounded_rectangle((x0 - 8, y0 - 8, x1 + 8, y1 + 8), 14, fill="#6b4a26", outline="#3e2a12", width=2)
+            d.rounded_rectangle((x0, y0, x1, y1), 8, fill=t["panel"])
+            def board(dd):
+                for x in range(x0 + 24, x1, 34): dd.line((x, y0 + 4, x, y1 - 4), fill=(255, 255, 255, 14), width=1)
+                for y in range(y0 + 24, y1, 34): dd.line((x0 + 4, y, x1 - 4, y), fill=(255, 255, 255, 14), width=1)
+            _layer(img, board)
+            def dust(dd):
+                for _ in range(9):
+                    x, y, r = rnd.randint(x0 + 60, x1 - 60), rnd.randint(y0 + 40, y1 - 40), rnd.randint(30, 80)
+                    dd.ellipse((x - r * 2, y - r, x + r * 2, y + r), fill=(255, 255, 255, 10))
+            _layer(img, dust, 18)
+            def chalk(dd):
+                f = font(40, "hi", "Bold")
+                for (x, y, s) in ((700, 520, "a² + b² = c²"), (560, 590, "π ≈ 3.14"), (820, 590, "√2"), (760, 440, "÷ ×")):
+                    dd.text((x, y), s, font=f, fill=(255, 255, 255, 22))
+            _layer(img, chalk)
+            d = _SD(img)
+            d.rectangle((x0 + 30, y1 + 1, x0 + 230, y1 + 7), fill="#8a6a3f")       # चॉक की पटरी
+            d.rounded_rectangle((x0 + 60, y1 - 3, x0 + 110, y1 + 3), 2, fill="#f4f4f0")
+        elif pat == "scroll":                            # पांडुलिपि: चर्मपत्र + ऊपर-नीचे लपेटे बेलन
+            d.rounded_rectangle((x0, y0 + 10, x1, y1 - 10), 6, fill=t["panel"])
+            def tex(dd):
+                for _ in range(260):
+                    x, y = rnd.randint(x0 + 6, x1 - 6), rnd.randint(y0 + 14, y1 - 14)
+                    dd.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(150, 100, 40, rnd.randint(10, 30)))
+            _layer(img, tex)
+            d = _SD(img)
+            d.rectangle((x0 + 10, y0 + 22, x1 - 10, y1 - 22), outline=t["panel_line"], width=2)
+            d.rectangle((x0 + 16, y0 + 28, x1 - 16, y1 - 28), outline=_rgba(t["panel_line"], 120), width=1)
+            for yy in (y0 + 2, y1 - 18):
+                d.rounded_rectangle((x0 - 14, yy - 4, x1 + 14, yy + 20), 12, fill="#c99a52", outline="#7a5420", width=2)
+                d.line((x0 - 6, yy + 4, x1 + 6, yy + 4), fill="#ecd29a", width=3)
+                for xx in (x0 - 22, x1 + 6):
+                    d.rounded_rectangle((xx, yy - 8, xx + 16, yy + 24), 6, fill="#7a1420", outline="#3a0a10", width=2)
+        else:
+            d.rounded_rectangle((x0, y0, x1, y1), 16, fill=t["panel"], outline=t["panel_line"], width=2)
+        if pat == "civic":                               # तिरंगा पट्टी + अशोक चक्र जैसा हल्का चिह्न
+            for i, c in enumerate(("#ff9933", "#ffffff", "#138808")):
+                d.rectangle((0, 84 + i * 4, 1280, 88 + i * 4), fill=c)
+            def chakra(dd):
+                cx, cy, r = 800, 520, 96
+                dd.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(120, 170, 230, 40), width=6)
+                dd.ellipse((cx - 12, cy - 12, cx + 12, cy + 12), fill=(120, 170, 230, 40))
+                for k in range(24):
+                    a_ = math.radians(k * 15)
+                    dd.line((cx, cy, cx + r * math.cos(a_), cy + r * math.sin(a_)), fill=(120, 170, 230, 40), width=2)
+            _layer(img, chakra)
+        if pat == "chart":                               # पैनल के कोने में बढ़ते बार + रेखा-ग्राफ़
+            def bars(dd):
+                bx = 660
+                for i, h in enumerate((36, 58, 48, 80, 104)):
+                    dd.rectangle((bx + i * 48, 628 - h, bx + i * 48 + 30, 628), fill=_rgba(t["deco"], 34))
+                pts = [(bx + 15 + i * 48, 614 - h) for i, h in enumerate((44, 64, 58, 88, 112))]
+                dd.line(pts, fill=_rgba(t["hl"], 60), width=4)
+                for x, y in pts: dd.ellipse((x - 6, y - 6, x + 6, y + 6), fill=_rgba(t["hl"], 70))
+            _layer(img, bars)
+        d = _SD(img)
+        px, py, ps, _ = pic_pos(t)
+        d.rounded_rectangle((px - 4, py - 4, px + ps + 4, py + ps + 4), 16, fill=t["bg"][1], outline=t["frame"], width=3)
+        f = font(17, "en")
+        for yy, s in ((598, "Like • Share • Subscribe"), (620, t["handle"])):
+            d.text((1108 - d.textlength(s, font=f) / 2, yy), s, font=f, fill=t["sub"] if yy == 620 else t["top"])
+    else:
+        cx, cy, r = RING
+        rc = _st._c(t["ring"])
+        d.arc((cx - r, cy - r, cx + r, cy + r), 200, 520, fill=rc + (255,), width=3)
+        d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 250, 330, fill=rc + (230,), width=3)
+        d.arc((cx - r - 14, cy - r - 14, cx + r + 14, cy + r + 14), 80, 150, fill=rc + (230,), width=3)
+        if pat == "heritage":
+            for k in range(36):
+                a_ = math.radians(k * 10)
+                x, y = cx + (r + 28) * math.cos(a_), cy + (r + 28) * math.sin(a_)
+                d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=t["frame"])
+        f = font(19, "en")
+        d.text((cx - d.textlength(t["handle"], font=f) / 2, cy + r + (40 if pat == "heritage" else 22)), t["handle"], font=f, fill=t["sub"])
+    _strip[key] = img
     return img.copy()
 
 
-def _chrome(img, chapter, part):
+def _clip(d, text, f, maxw):
+    """चौड़ाई से बड़ा हो तो शब्द पर काटकर '…' लगाओ।"""
+    text = str(text or "")
+    if d.textlength(text, font=f) <= maxw: return text
+    words = text.split()
+    while words and d.textlength(" ".join(words) + "…", font=f) > maxw: words.pop()
+    if words: return " ".join(words) + "…"
+    while text and d.textlength(text + "…", font=f) > maxw: text = text[:-1]
+    return text + "…"
+
+
+def _top_label(slide, rv):
+    k = slide.get("kind", "bullets")
+    if k in ("mcq", "mcq_q", "mcq_a"):
+        return "उत्तर व व्याख्या" if rv.get("ans") else f"प्रश्न {slide.get('qno', '')}".strip()
+    if k == "term": return "संपूर्ण हिंदी अर्थ"
+    if k == "qa": return "उत्तर लेखन"
+    if k == "intro": return "आज का अध्याय"
+    if k == "section": return "नया भाग"
+    return "संपूर्ण नोट्स"
+
+
+def _chrome(img, chapter, part, t=None, slide=None, rv=None):
+    t = t or _st.get()
     d = _SD(img)
-    d.rounded_rectangle((20, 12, 1260, 62), 14, fill="#9b1b22", outline="#e8b923", width=2)
-    d.text((40, 10), "स्मार्ट एग्ज़ाम अकैडमी", font=font(30, "hi", "Bold"), fill=YEL)
-    f = font(25, "hi", "Bold")
-    ch = chapter
-    while d.textlength(ch, font=f) > 700: ch = ch[:-2]
-    d.text((1240 - d.textlength(ch, font=f), 14), ch, font=f, fill=WHITE)
-    if part:
+    if t["layout"] == "card":
+        fb = font(30, "en")
+        d.text((24, 6), t["brand_en"], font=fb, fill=t["brand"])
+        x = 24 + d.textlength(t["brand_en"], font=fb) + 18
+        chip = part or t["subject"]
+        fc = font(20, "hi", "Bold")
+        chip = _clip(d, chip, fc, 330)
+        cw = d.textlength(chip, font=fc)
+        d.rounded_rectangle((x, 12, x + cw + 34, 46), 17, fill=t["chip_bg"])
+        d.text((x + 17, 10), chip, font=fc, fill=t["chip_fg"])
+        lab = _top_label(slide or {}, rv or {})
+        fl = font(26, "hi", "Bold")
+        d.text((1256 - d.textlength(lab, font=fl), 8), lab, font=fl, fill=t["top"])
+        fs = font(17, "hi", "SemiBold")
+        ch = _clip(d, chapter, fs, 880)
+        d.text((26, 54), ch, font=fs, fill=t["sub"])
+    else:
+        bar, line = t.get("top_bar", ("#9b1b22", "#e8b923"))
+        d.rounded_rectangle((20, 12, 1260, 62), 14, fill=bar, outline=line, width=2)
+        d.text((40, 10), "स्मार्ट एग्ज़ाम अकैडमी", font=font(30, "hi", "Bold"), fill=t["brand"] if t["key"] != "vigyan" else "#ffffff")
         f = font(25, "hi", "Bold")
-        w = d.textlength(part, font=f)
-        d.rounded_rectangle((40, 78, 40 + w + 48, 118), 20, fill="#ffcf3f")
-        d.text((64, 78), part, font=f, fill="#8b1a1a")
-    d.rectangle((0, BAR_Y, W, H), fill="#d32030")
+        ch = _clip(d, chapter, f, 700)
+        d.text((1240 - d.textlength(ch, font=f), 14), ch, font=f, fill="#ffffff")
+        if part:
+            w = d.textlength(part, font=f)
+            d.rounded_rectangle((40, 78, 40 + w + 48, 118), 20, fill=t["chip_bg"])
+            d.text((64, 78), part, font=f, fill=t["chip_fg"])
+    d.rectangle((0, BAR_Y, W, H), fill=t["bar"])
 
 
-def _bullets(d, pts, y, width=690, size=30, gap=12, x=48):
+def _wave(d, x0, x1, y, col):
+    pts, x = [], x0
+    while x <= x1:
+        pts.append((x, y + 2.2 * math.sin((x - x0) / 3.2)))
+        x += 2
+    if len(pts) > 1: d.line(pts, fill=col, width=2)
+
+
+def _bullets_t(d, t, pts, y, lim, g, size=30, gap=12, cur=None):
+    """बिंदु; cur = अभी बोली जा रही (आख़िरी) लाइन — पीली + लहरदार रेखा (चैनल शैली)।"""
     f = font(size, "hi", "SemiBold")
     lh = int(size * 1.32)
-    for p in pts:
-        p = re.sub(r"^\s*[•\-–]\s*", "", str(p))
-        lines = wrap(d, p, f, width)
-        if y + lh * len(lines) > BAR_Y - 12: break
-        d.ellipse((x, y + lh // 2 - 2, x + 11, y + lh // 2 + 9), fill="#ffcf3f")
+    x = g["x"]
+    for i, p in enumerate(pts):
+        lines = wrap(d, re.sub(r"^\s*[•\-–]\s*", "", str(p)), f, g["w"] - 24)
+        if y + lh * len(lines) > lim: break
+        d.ellipse((x, y + lh // 2 - 2, x + 11, y + lh // 2 + 9), fill=t["dot"])
+        hot = cur is not None and i == cur
         for ln in lines:
-            d.text((x + 22, y), ln, font=f, fill=WHITE)
+            d.text((x + 22, y), ln, font=f, fill=t["hl"] if hot else t["text"])
+            if hot and t.get("hl_wave", True):
+                _wave(d, x + 22, x + 22 + d.textlength(ln, font=f), y + lh - 1, t["wave"])
             y += lh
         y += gap
     return y
+
+
+def _bullets(d, pts, y, width=690, size=30, gap=12, x=48):      # पुराना API (बाहर इस्तेमाल हो तो)
+    return _bullets_t(d, _st.get("classic"), pts, y, BAR_Y - 12, dict(x=x, w=width + 24), size, gap)
+
+
+def _bullets_lim(d, pts, y, lim, size=30, gap=12):
+    return _bullets_t(d, _st.get("classic"), pts, y, lim, dict(x=48, w=714), size, gap)
 
 
 def _letter(d, cx, cy, ch, fill, tc):
     d.ellipse((cx - 17, cy - 17, cx + 17, cy + 17), fill=fill)
     f = font(24, "en")
     d.text((cx - d.textlength(ch, font=f) / 2, cy - 17), ch, font=f, fill=tc)
+
+
+def _fit(d, text, size, maxw, minsize=20, kind="hi", weight="SemiBold"):
+    s = size
+    while s > minsize and d.textlength(text, font=font(s, kind, weight)) > maxw: s -= 2
+    f = font(s, kind, weight)
+    while d.textlength(text, font=f) > maxw and len(text) > 2: text = text[:-2]
+    return f, text
+
+
+def _rem_box(d, rem, show, t=None):
+    """ring लेआउट: नीचे 'याद रखें' डिब्बा। लौटाता है डिब्बे का ऊपरी y।"""
+    t = t or _st.get("classic")
+    if not rem: return BAR_Y - 12
+    f = font(26, "hi", "Bold")
+    lines = wrap(d, rem, f, 660)[:2]
+    top = BAR_Y - 12 - (34 + 34 * len(lines))
+    if show:
+        d.rounded_rectangle((40, top, 740, BAR_Y - 12), 10, fill=t["rem_bg"])
+        d.text((56, top + 2), "याद रखें", font=font(21, "hi", "Bold"), fill=t["rem_label"])
+        y = top + 30
+        for ln in lines:
+            d.text((56, y), ln, font=f, fill=t["rem_txt"]); y += 34
+    return top
+
+
+def _tip(d, t, text, ok=False, label=""):
+    """card लेआउट: दाएँ नीचे टिप डिब्बा ('सोचिए… सही उत्तर क्या है?' / हरा 'याद रखें')।"""
+    x0, y0, x1, y1 = TIP
+    d.rounded_rectangle((x0, y0, x1, y1), 14, fill=t["tip_ok"] if ok else t["tip_bg"],
+                        outline="#d8f7d0" if ok else t["tip_line"], width=2)
+    txt_col = "#ffffff" if ok else t["tip_txt"]
+    y = y0 + 12
+    if label:
+        fl = font(19, "hi", "Bold")
+        lw = d.textlength(label, font=fl)
+        d.text(((x0 + x1) / 2 - lw / 2, y), label, font=fl, fill="#fff59d" if ok else t["hl"]); y += 30
+    if not text: return
+    for size in (24, 22, 20, 18):
+        f = font(size, "hi", "Bold")
+        lines = wrap(d, text, f, x1 - x0 - 28)
+        if len(lines) * size * 1.35 <= (y1 - y - 10): break
+    lines = lines[:max(1, int((y1 - y - 10) // (size * 1.35)))]
+    total = len(lines) * size * 1.35
+    yy = y + max(0, ((y1 - y) - total) / 2 - 6)
+    for ln in lines:
+        d.text(((x0 + x1) / 2 - d.textlength(ln, font=f) / 2, yy), ln, font=f, fill=txt_col); yy += size * 1.35
+
 
 
 def item(x):
@@ -144,33 +414,6 @@ def item(x):
 def clean_opt(o):
     return re.sub(r"^\(?[A-Da-d]\)?[\.\):]?\s*", "", item(o)[0])
 
-
-def _rem_box(d, rem, show):
-    """नारंगी 'याद रखें' डिब्बा (नीचे)। लौटाता है डिब्बे का ऊपरी y।"""
-    if not rem: return BAR_Y - 12
-    f = font(26, "hi", "Bold")
-    lines = wrap(d, rem, f, 660)[:2]
-    top = BAR_Y - 12 - (34 + 34 * len(lines))
-    if show:
-        d.rounded_rectangle((40, top, 740, BAR_Y - 12), 10, fill="#f7941d")
-        d.text((56, top + 2), "याद रखें", font=font(21, "hi", "Bold"), fill="#5a1a00")
-        y = top + 30
-        for ln in lines:
-            d.text((56, y), ln, font=f, fill=WHITE); y += 34
-    return top
-
-
-def _bullets_lim(d, pts, y, lim, size=30, gap=12):
-    f = font(size, "hi", "SemiBold")
-    lh = int(size * 1.32)
-    for p in pts:
-        lines = wrap(d, re.sub(r"^\s*[•\-–]\s*", "", p), f, 690)
-        if y + lh * len(lines) > lim: break
-        d.ellipse((48, y + lh // 2 - 2, 59, y + lh // 2 + 9), fill="#ffcf3f")
-        for ln in lines:
-            d.text((70, y), ln, font=f, fill=WHITE); y += lh
-        y += gap
-    return y
 
 
 def steps(slide):
@@ -227,93 +470,189 @@ def frames_dur(sec):
     return max(2, round(sec * FPS)) / FPS
 
 
+
 def render(slide, chapter, out, rv=None):
     rv = rv if rv is not None else {"n": 99, "o": 4, "ans": 1, "rem": 1}
-    img = _bg()
+    t = theme_of(slide)
+    g = geom(t)
+    card = t["layout"] == "card"
+    img = _bg(t)
     k = slide.get("kind", "bullets")
-    _chrome(img, chapter, slide.get("part", "") if k not in ("intro", "outro", "section") else "")
+    _chrome(img, chapter, slide.get("part", "") if k not in ("intro", "outro", "section") else "", t, slide, rv)
     d = _SD(img)
     n = rv.get("n", 99)
     rem_t = item(slide["remember"])[0] if slide.get("remember") else ""
-    lim = _rem_box(d, rem_t, bool(rv.get("rem"))) - 8
+    if card:
+        lim = g["lim"]
+    else:
+        lim = _rem_box(d, rem_t, bool(rv.get("rem")), t) - 8
     pts = [item(p)[0] for p in slide.get("points", [])]
+    X, Wd = g["x"], g["w"]
+    cur = (min(n, len(pts)) - 1) if pts and not rv.get("rem") else None
+    tip_text, tip_ok, tip_label = "", False, ""
+    if card and rem_t and rv.get("rem"):
+        tip_text, tip_ok, tip_label = rem_t, True, "याद रखें"
     if k == "intro":
-        d.text((48, 100), slide.get("series", "सामान्य अध्ययन सीरीज़"), font=font(34, "hi", "Bold"), fill=LBLUE)
-        y = 150
+        y = g["top"] + 4
+        d.text((X, y), slide.get("series", "सामान्य अध्ययन सीरीज़"), font=font(32, "hi", "Bold"), fill=t.get("series", t["sub"]) if card else LBLUE if t["key"] == "classic" else t["head"]); y += 50
         if slide.get("chapter_no"):
-            d.text((48, y), f"अध्याय {slide['chapter_no']}", font=font(62, "hi"), fill=YEL); y += 80
-        for ln in wrap(d, slide.get("title", slide.get("heading", "")), font(54, "hi"), 680)[:2]:
-            d.text((48, y), ln, font=font(54, "hi"), fill=WHITE); y += 68
+            d.text((X, y), f"अध्याय {slide['chapter_no']}", font=font(60, "hi"), fill=t["head"] if card else t["hl"]); y += 80
+        ft = font(54, "hi")
+        for ln in wrap(d, slide.get("title", slide.get("heading", "")), ft, Wd)[:2]:
+            d.text((X, y), ln, font=ft, fill=t["hl"] if (card and not slide.get("chapter_no")) else t["text"]); y += 70
         y += 14
         for p in slide.get("parts", [])[:max(0, n)]:
-            d.rounded_rectangle((44, y, 740, y + 50), 10, fill="#16336e", outline="#5aa9f0", width=2)
-            d.ellipse((62, y + 16, 80, y + 34), fill="#36c96b")
-            d.text((94, y + 4), p, font=font(28, "hi", "SemiBold"), fill=WHITE); y += 62
+            d.rounded_rectangle((X - 4, y, X + min(Wd, 700), y + 50), 10, fill=t["opt_bg"], outline=t["opt_line"], width=2)
+            d.ellipse((X + 14, y + 16, X + 32, y + 34), fill=t["ok_bg"])
+            fp, pp = _fit(d, p, 28, min(Wd, 700) - 60)
+            d.text((X + 46, y + 4), pp, font=fp, fill=t["opt_txt"]); y += 62
+        if card: tip_text = "अंत तक देखें — हर प्रश्न का उत्तर व्याख्या सहित"
     elif k == "section":
         f = font(64, "hi")
-        lines = wrap(d, slide.get("heading", ""), f, 660)
-        y = 300 - len(lines) * 40
+        lines = wrap(d, slide.get("heading", ""), f, Wd - 20)
+        y = (330 if card else 300) - len(lines) * 40
         for ln in lines:
-            d.text((48, y), ln, font=f, fill=YEL); y += 84
-        d.line((50, y + 10, 600, y + 10), fill="#ffcf3f", width=4)
+            x = (PANEL[0] + PANEL[2]) / 2 - d.textlength(ln, font=f) / 2 if card else X
+            d.text((x, y), ln, font=f, fill=t["head"] if card else t["hl"]); y += 84
+        x0 = (PANEL[0] + PANEL[2]) / 2 - 280 if card else 50
+        d.line((x0, y + 10, x0 + 560, y + 10), fill=t["dot"], width=4)
+        if card: tip_text = "तो चलिए शुरू करते हैं"
     elif k == "term":
-        x, y = 48, 128
+        x, y = X, g["top"] + (6 if card else 0)
         fe, fh = font(50, "en"), font(58, "hi")
         en, hi = slide.get("en", ""), slide.get("hi", "")
-        if en and d.textlength(en + " = " + hi, font=fe) > 700: fe, fh = font(40, "en"), font(48, "hi")
+        if en and d.textlength(en + " = " + hi, font=fe) > Wd: fe, fh = font(40, "en"), font(48, "hi")
         if en:
-            d.text((x, y + 4), en, font=fe, fill=LBLUE); x += d.textlength(en, font=fe) + 16
-            d.text((x, y + 4), "=", font=fe, fill=YEL); x += d.textlength("=", font=fe) + 16
-        d.text((x, y - 6), hi or slide.get("heading", ""), font=fh, fill=YEL)
-        d.line((48, 212, 740, 212), fill="#ffcf3f", width=3)
-        _bullets_lim(d, pts[:n], 226, lim)
+            d.text((x, y + 4), en, font=fe, fill=t["sub"] if card else LBLUE if t["key"] == "classic" else t["head"])
+            x += d.textlength(en, font=fe) + 16
+            d.text((x, y + 4), "=", font=fe, fill=t["hl"]); x += d.textlength("=", font=fe) + 16
+        d.text((x, y - 6), hi or slide.get("heading", ""), font=fh, fill=t["head"] if card else t["hl"])
+        yl = y + 84
+        d.line((X, yl, X + Wd, yl), fill=t["rule"], width=3)
+        _bullets_t(d, t, pts[:n], yl + 14, lim, g, cur=cur)
+        if card and not tip_text: tip_text = f"{en} = {hi}" if en else hi
     elif k in ("mcq", "mcq_q", "mcq_a"):
-        f = font(25, "hi", "Bold")
-        lab = f"प्रश्न {slide.get('qno', '')}".strip()
-        w = d.textlength(lab, font=f)
-        d.rounded_rectangle((40, 128, 40 + w + 70, 170), 10, fill="#2b8be0")
-        d.text((75, 130), lab, font=f, fill=WHITE)
-        y = 176
-        fq = font(34, "hi", "Bold")
-        for ln in wrap(d, slide.get("question", ""), fq, 700)[:3]:
-            d.text((44, y), ln, font=fq, fill=WHITE); y += 46
-        y += 12
         opts = (slide.get("options") or [])[:4]
-        ans = slide.get("answer_letter", "") if rv.get("ans") else ""
-        fo = font(29, "hi", "SemiBold")
-        for i, o in enumerate(opts[:rv.get("o", 4)]):
-            L = "ABCD"[i]
-            bx, by = 40 + (i % 2) * 362, y + (i // 2) * 74
-            ok, dim = L == ans, bool(ans) and L != ans
-            d.rounded_rectangle((bx, by, bx + 345, by + 60), 10, fill="#22a447" if ok else "#132447" if dim else "#1d3466",
-                                outline="#b8f5b0" if ok else "#2a3f6e" if dim else "#3d5a99", width=3 if ok else 2)
-            _letter(d, bx + 30, by + 30, L, YEL if ok else "#6b5a24" if dim else "#c9a227", "#5a2a00")
-            t = clean_opt(o)
-            while d.textlength(t, font=fo) > 250: t = t[:-2]
-            d.text((bx + 58, by + 8), t, font=fo, fill="#7f8db0" if dim else WHITE)
-            if ok: d.line([(bx + 300, by + 32), (bx + 312, by + 44), (bx + 332, by + 16)], fill=WHITE, width=5)
-        y += 74 * ((len(opts) + 1) // 2) + 14
-        if rv.get("ans"): _bullets_lim(d, [item(e)[0] for e in slide.get("explain", [])][:n], y, lim, size=28, gap=8)
+        L = slide.get("answer_letter", "")
+        ai = "ABCD".find(L) if L else -1
+        ans = L if rv.get("ans") else ""
+        ex = [item(e)[0] for e in slide.get("explain", [])]
+        if ans and 0 <= ai < len(opts) and (ex or rem_t) and (card or t["key"] != "classic"):
+            # चैनल शैली: अलग 'सही उत्तर' दृश्य — बड़ा उत्तर + व्याख्या, हरा ट्रिक डिब्बा
+            fl = font(20, "hi", "Bold")
+            d.rounded_rectangle((X - 2, g["top"], X + d.textlength("सही उत्तर", font=fl) + 30, g["top"] + 34), 10, fill=t["ans_chip"])
+            d.text((X + 13, g["top"] + 1), "सही उत्तर", font=fl, fill="#ffffff")
+            fa = font(46, "hi", "Bold")
+            y = g["top"] + 44
+            for ln in wrap(d, f"({L}) {clean_opt(opts[ai])}", fa, Wd)[:2]:
+                d.text((X, y), ln, font=fa, fill=t["ans_big"]); y += 60
+            d.line((X, y + 6, X + Wd, y + 6), fill=t["rule"], width=2)
+            fq = font(22, "hi", "SemiBold")
+            ql = wrap(d, "प्रश्न: " + slide.get("question", ""), fq, Wd)[:2]
+            y += 14
+            for ln in ql:
+                d.text((X, y), ln, font=fq, fill=t["sub"] if t["key"] not in ("sahitya", "vigyan") else t["text"]); y += 30
+            y += 10
+            shown = ex[:n]
+            _bullets_t(d, t, shown, y, lim, g, size=29, gap=8, cur=(len(shown) - 1 if shown and not rv.get("rem") else None))
+            if card and not tip_text: tip_text, tip_ok, tip_label = f"सही उत्तर: ({L})", True, ""
+        else:
+            f = font(24, "hi", "Bold")
+            lab = f"प्रश्न {slide.get('qno', '')}.".strip() if card else f"प्रश्न {slide.get('qno', '')}".strip()
+            w = d.textlength(lab, font=f)
+            top = g["top"]
+            d.rounded_rectangle((X - 6, top, X + w + (30 if card else 64), top + 40), 20 if card else 10, fill=t["q_bg"])
+            d.text((X + (9 if card else 27), top + 1), lab, font=f, fill=t["q_fg"])
+            y = top + 48
+            fq = font(34, "hi", "Bold")
+            ql = wrap(d, slide.get("question", ""), fq, Wd)
+            if len(ql) > 3:
+                fq = font(29, "hi", "Bold"); ql = wrap(d, slide.get("question", ""), fq, Wd)
+            for ln in ql[:3]:
+                d.text((X - 4, y), ln, font=fq, fill=t["text"]); y += 46 if fq.size >= font(34, "hi", "Bold").size else 40
+            y += 10
+            shown = rv.get("o", 4)
+            curo = (shown - 1) if (not ans and 0 < shown <= len(opts)) else -1
+            if card:
+                rh = 56 if len(ql) <= 2 else 50
+                for i, o in enumerate(opts[:shown]):
+                    Lt = "ABCD"[i]
+                    by = y + i * (rh + 12)
+                    ok, dim, hot = Lt == ans, bool(ans) and Lt != ans, i == curo
+                    fill = t["ok_bg"] if ok else t["dim_bg"] if dim else t["cur_bg"] if hot else t["opt_bg"]
+                    line = t["ok_line"] if ok else t["dim_line"] if dim else t["cur_line"] if hot else t["opt_line"]
+                    d.rounded_rectangle((X - 4, by, X + Wd, by + rh), 10, fill=fill, outline=line, width=3 if (ok or hot) else 2)
+                    _letter(d, X + 26, by + rh / 2, Lt, t["let_bg"] if not dim else t["dim_line"], t["let_fg"])
+                    fo, tt = _fit(d, clean_opt(o), 29, Wd - 110)
+                    col = t["ok_txt"] if ok else t["dim_txt"] if dim else t["cur_txt"] if hot else t["opt_txt"]
+                    d.text((X + 56, by + rh / 2 - fo.size / S * 0.72), tt, font=fo, fill=col)
+                    if hot and t.get("hl_wave", True):
+                        _wave(d, X + 56, X + 56 + d.textlength(tt, font=fo), by + rh - 7, t["wave"])
+                    if ok: d.line([(X + Wd - 48, by + rh / 2), (X + Wd - 36, by + rh / 2 + 12), (X + Wd - 16, by + rh / 2 - 14)], fill="#ffffff", width=5)
+                y += (rh + 12) * len(opts) + 6
+                if not tip_text:
+                    tip_text, tip_ok = (f"सही उत्तर: ({L})", True) if ans else ("सोचिए… सही उत्तर क्या है?", False)
+            else:
+                fo0 = 29
+                fz = font(25, "hi", "SemiBold")
+                if any(d.textlength(clean_opt(o), font=fz) > 270 for o in opts):     # लंबे विकल्प: एक के नीचे एक
+                    for i, o in enumerate(opts[:shown]):
+                        Lt = "ABCD"[i]
+                        by = y + i * 54
+                        ok, dim, hot = Lt == ans, bool(ans) and Lt != ans, i == curo
+                        fill = t["ok_bg"] if ok else t["dim_bg"] if dim else t["cur_bg"] if hot else t["opt_bg"]
+                        line = t["ok_line"] if ok else t["dim_line"] if dim else t["cur_line"] if hot else t["opt_line"]
+                        d.rounded_rectangle((X - 8, by, X + Wd + 8, by + 46), 10, fill=fill, outline=line, width=3 if (ok or hot) else 2)
+                        _letter(d, X + 18, by + 23, Lt, t["let_bg"] if not dim else t["dim_line"], t["let_fg"])
+                        fo, tt = _fit(d, clean_opt(o), 26, Wd - 90)
+                        col = t["ok_txt"] if ok else t["dim_txt"] if dim else t["cur_txt"] if hot else t["opt_txt"]
+                        d.text((X + 46, by + 23 - fo.size / S * 0.72), tt, font=fo, fill=col)
+                        if ok: d.line([(X + Wd - 34, by + 24), (X + Wd - 24, by + 34), (X + Wd - 6, by + 10)], fill="#ffffff", width=5)
+                    y += 54 * len(opts) + 8
+                    opts_done = True
+                else:
+                    opts_done = False
+                for i, o in enumerate([] if opts_done else opts[:shown]):
+                    Lt = "ABCD"[i]
+                    bx, by = X - 8 + (i % 2) * 362, y + (i // 2) * 74
+                    ok, dim, hot = Lt == ans, bool(ans) and Lt != ans, i == curo
+                    fill = t["ok_bg"] if ok else t["dim_bg"] if dim else t["cur_bg"] if hot else t["opt_bg"]
+                    line = t["ok_line"] if ok else t["dim_line"] if dim else t["cur_line"] if hot else t["opt_line"]
+                    d.rounded_rectangle((bx, by, bx + 345, by + 60), 10, fill=fill, outline=line, width=3 if (ok or hot) else 2)
+                    _letter(d, bx + 30, by + 30, Lt, t["let_bg"] if not dim else t["dim_line"], t["let_fg"])
+                    fo, tt = _fit(d, clean_opt(o), fo0, 250 if ok else 272)
+                    col = t["ok_txt"] if ok else t["dim_txt"] if dim else t["cur_txt"] if hot else t["opt_txt"]
+                    d.text((bx + 58, by + 30 - fo.size / S * 0.72), tt, font=fo, fill=col)
+                    if ok: d.line([(bx + 300, by + 32), (bx + 312, by + 44), (bx + 332, by + 16)], fill="#ffffff", width=5)
+                if not opts_done: y += 74 * ((len(opts) + 1) // 2) + 14
+                if rv.get("ans"):
+                    shown_ex = ex[:n]
+                    _bullets_t(d, t, shown_ex, y, lim, g, size=28, gap=8,
+                               cur=(len(shown_ex) - 1 if shown_ex and not rv.get("rem") else None))
     elif k == "qa":
         fq = font(32, "hi", "Bold")
-        ql = wrap(d, slide.get("question", slide.get("heading", "")), fq, 660)[:3]
+        ql = wrap(d, slide.get("question", slide.get("heading", "")), fq, Wd - 40)[:3]
         bh = 46 + 44 * len(ql)
-        d.rounded_rectangle((40, 128, 750, 128 + bh), 14, fill="#163068", outline="#ffcf3f", width=3)
-        d.text((58, 128), "प्रश्न :", font=font(28, "hi", "Bold"), fill=YEL)
-        y = 166
+        top = g["top"]
+        d.rounded_rectangle((X - 8, top, X + Wd, top + bh), 14, fill=t["opt_bg"], outline=t["dot"], width=3)
+        d.text((X + 10, top), "प्रश्न :", font=font(28, "hi", "Bold"), fill=t["hl"] if card else t["head"])
+        y = top + 38
         for ln in ql:
-            d.text((58, y), ln, font=fq, fill=WHITE); y += 44
-        y = 128 + bh + 6
+            d.text((X + 10, y), ln, font=fq, fill=t["opt_txt"]); y += 44
+        y = top + bh + 6
         if n >= 0:
-            d.text((44, y), "उत्तर :", font=font(30, "hi", "Bold"), fill=LBLUE)
-            _bullets_lim(d, pts[:n], y + 46, lim, size=29, gap=8)
+            d.text((X - 4, y), "उत्तर :", font=font(30, "hi", "Bold"), fill=t["ok_bg"] if t["key"] in ("sahitya", "vigyan") else LBLUE if t["key"] == "classic" else t["hl"])
+            _bullets_t(d, t, pts[:n], y + 46, lim, g, size=29, gap=8, cur=cur)
+        if card and not tip_text: tip_text = slide.get("part", "") or "उत्तर ध्यान से लिखें"
     else:
         fh = font(48, "hi")
-        y = 128
-        for ln in wrap(d, slide.get("heading", ""), fh, 690)[:2]:
-            d.text((48, y), ln, font=fh, fill=YEL); y += 60
-        d.line((48, y + 8, 740, y + 8), fill="#ffcf3f", width=3)
-        _bullets_lim(d, pts[:n], y + 24, lim)
+        y = g["top"]
+        for ln in wrap(d, slide.get("heading", ""), fh, Wd)[:2]:
+            d.text((X, y), ln, font=fh, fill=t["head"] if card else t["hl"]); y += 60
+        d.line((X, y + 8, X + Wd, y + 8), fill=t["rule"], width=3)
+        _bullets_t(d, t, pts[:n], y + 24, lim, g, cur=cur)
+        if card and not tip_text: tip_text = (slide.get("tip") or slide.get("heading", ""))[:60]
+    if card: _tip(d, t, tip_text, tip_ok, tip_label)
     img.convert("RGB").save(out)
     return out
 
@@ -328,15 +667,26 @@ def delta(prev, cur, out):
     return x0, y0, out
 
 
-def ring_pic(src, out):
-    """तस्वीर को गोल, किनारे धुंधले — घेरे के अंदर तैरती हुई।"""
+
+
+def ring_pic(src, out, theme=None):
+    """ring थीम: तस्वीर गोल, किनारे धुंधले (घेरे में तैरती)। card थीम: गोल कोनों वाला चौकोर कार्ड।"""
+    t = _st.get(theme) if isinstance(theme, str) or theme is None else theme
     p = Image.open(src).convert("RGBA")
     s = min(p.size)
-    q = P(PIC)
-    p = p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2)).resize((q, q), Image.LANCZOS)
-    m = Image.new("L", (q, q), 0)
-    ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
-    p.putalpha(m.filter(ImageFilter.GaussianBlur(P(14))))
+    p = p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2))
+    if t["layout"] == "card":
+        q = P(CARD[2])
+        p = p.resize((q, q), Image.LANCZOS)
+        m = Image.new("L", (q, q), 0)
+        ImageDraw.Draw(m).rounded_rectangle((0, 0, q - 1, q - 1), P(14), fill=255)
+        p.putalpha(m)
+    else:
+        q = P(PIC)
+        p = p.resize((q, q), Image.LANCZOS)
+        m = Image.new("L", (q, q), 0)
+        ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
+        p.putalpha(m.filter(ImageFilter.GaussianBlur(P(14))))
     p.save(out)
     return out
 
@@ -346,6 +696,7 @@ _strip = {}
 
 def ticker_assets(wd):
     if wd in _strip: return _strip[wd]
+    t = _st.get(_WD_THEME.get(wd))
     f = font(28, "hi", "Bold")
     txt = "   •   ".join(TICKER) + "   •   "
     tmp = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
@@ -353,11 +704,11 @@ def ticker_assets(wd):
     bh = OH - P(BAR_Y)
     s = Image.new("RGBA", (L * 2 + 10, bh), (0, 0, 0, 0))
     d = ImageDraw.Draw(s)
-    d.text((0, P(2)), txt, font=f, fill=WHITE); d.text((L, P(2)), txt, font=f, fill=WHITE)
+    d.text((0, P(2)), txt, font=f, fill=t["tick_txt"]); d.text((L, P(2)), txt, font=f, fill=t["tick_txt"])
     sp = f"{wd}/ticker.png"; s.save(sp)
     b = Image.new("RGBA", (P(262), bh), (0, 0, 0, 0))
     d = _SD(b)
-    d.polygon([(0, 0), (238, 0), (262, H - BAR_Y), (0, H - BAR_Y)], fill="#ffcf3f")
+    d.polygon([(0, 0), (238, 0), (262, H - BAR_Y), (0, H - BAR_Y)], fill=t["block"])
     lp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo.png")
     if os.path.exists(lp):        # चैनल का असली लोगो, गोल
         q = P(42)
@@ -368,19 +719,38 @@ def ticker_assets(wd):
     else:
         d.ellipse((6, 3, 48, 45), fill=WHITE, outline="#1e5bb8", width=3)
         d.text((18, 2), "S", font=font(30, "en"), fill="#1e5bb8")
-    d.text((58, -4), "ऐप डाउनलोड करें", font=font(25, "hi", "Bold"), fill="#8b1a1a")
-    d.text((58, 22), "लिंक डिस्क्रिप्शन में", font=font(17, "hi", "SemiBold"), fill="#8b1a1a")
+    d.text((58, -4), "ऐप डाउनलोड करें", font=font(25, "hi", "Bold"), fill=t["block_txt"])
+    d.text((58, 22), "लिंक डिस्क्रिप्शन में", font=font(17, "hi", "SemiBold"), fill=t["block_txt"])
     bp = f"{wd}/tblock.png"; b.save(bp)
     _strip[wd] = (sp, bp, L)
     return _strip[wd]
 
 
+def compose_frame(base, pic_png, theme, out, wd=None):
+    """वीडियो का एक स्थिर फ़्रेम (स्लाइड + तस्वीर + नीचे की पट्टी) — झलक/जाँच के लिए।"""
+    import tempfile
+    t = _st.get(theme)
+    wd = wd or tempfile.mkdtemp(prefix="cf_")
+    set_wd_theme(wd, t["key"])
+    sp, bp, L = ticker_assets(wd)
+    img = Image.open(base).convert("RGBA")
+    if pic_png and os.path.exists(pic_png):
+        x, y, _s, _f = pic_pos(t)
+        img.alpha_composite(Image.open(pic_png).convert("RGBA"), (P(x), P(y)))
+    tk = Image.open(sp).convert("RGBA")
+    img.alpha_composite(tk.crop((0, 0, min(tk.width, OW - P(262)), tk.height)), (P(262), P(BAR_Y)))
+    img.alpha_composite(Image.open(bp).convert("RGBA"), (0, P(BAR_Y)))
+    img.convert("RGB").save(out)
+    return out
+
+
 def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False, with_audio=True):
-    """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तैरती तस्वीर + चलती पट्टी + आवाज़।
+    """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तस्वीर + चलती पट्टी + आवाज़।
     with_audio=False: सिर्फ़ वीडियो (लंबे वीडियो में आवाज़ अंत में एक साथ जुड़ती है, ताकि sync न बिगड़े)।"""
     sp, bp, L = ticker_assets(wd)
-    cx, cy, _ = RING
-    px, py = P(cx - PIC // 2), P(cy - PIC // 2)
+    x_, y_, _s, floaty = pic_pos(_st.get(_WD_THEME.get(wd)))
+    px, py = P(x_), P(y_)
+    amp = 7 if floaty else 0
     by, tx, sp_ = P(BAR_Y), P(262), 110 * S
     ins = ["-loop", "1", "-t", f"{dur:.2f}", "-i", base, "-loop", "1", "-t", f"{dur:.2f}", "-i", pic_png,
            "-loop", "1", "-t", f"{dur:.2f}", "-i", sp, "-loop", "1", "-t", f"{dur:.2f}", "-i", bp, "-i", audio]
@@ -393,7 +763,7 @@ def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False
                f"{cur}[d]overlay=x={x}:y='{y}+max(0,{14 * S:.1f}-{35 * S:.1f}*t)':eval=frame[s0];")
         cur = "[s0]"
     fc += f"[1:v]format=rgba{',fade=t=in:st=0:d=0.5:alpha=1' if first else ''}[p];"
-    fc += f"{cur}[p]overlay=x={px}:y='{py}+{7 * S:.1f}*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
+    fc += f"{cur}[p]overlay=x={px}:y='{py}+{amp * S:.1f}*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
     fc += f"[a][2:v]overlay=x='{tx}-mod(({t0:.2f}+t)*{sp_:.1f},{L})':y={by}[b];"
     fades = ",fade=t=in:st=0:d=0.3" if first else ""
     if last: fades += f",fade=t=out:st={max(0, dur - 0.3):.2f}:d=0.3"
@@ -407,13 +777,13 @@ def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False
 
 
 def clip(bg, pic_png, audio, out, t0, wd, dur):
-    """bg + तैरती गोल तस्वीर + चलती पट्टी (पिछली स्लाइड से लगातार) + आवाज़।"""
+    """bg + तस्वीर + चलती पट्टी (पिछली स्लाइड से लगातार) + आवाज़।"""
     sp, bp, L = ticker_assets(wd)
-    cx, cy, _ = RING
-    px, py = P(cx - PIC // 2), P(cy - PIC // 2)
+    x_, y_, _s, floaty = pic_pos(_st.get(_WD_THEME.get(wd)))
+    px, py = P(x_), P(y_)
     by = P(BAR_Y)
     fc = (f"[1:v]format=rgba,fade=t=in:st=0:d=0.5:alpha=1[p];"
-          f"[0:v][p]overlay=x={px}:y='{py}+{7 * S:.1f}*sin(2*PI*t/4)':shortest=1[a];"
+          f"[0:v][p]overlay=x={px}:y='{py}+{(7 if floaty else 0) * S:.1f}*sin(2*PI*t/4)':shortest=1[a];"
           f"[a][2:v]overlay=x='{P(262)}-mod(({t0:.2f}+t)*{110 * S:.1f},{L})':y={by}[b];"
           f"[b][3:v]overlay=0:{by},format=yuv420p,fade=t=in:st=0:d=0.25[v]")
     run(["ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", bg, "-loop", "1", "-t", f"{dur:.2f}", "-i", pic_png,
