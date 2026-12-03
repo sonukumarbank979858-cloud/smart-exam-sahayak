@@ -625,7 +625,7 @@ def _shape(k, s, qno):
 
 
 BATCH = {"terms": 10, "mcq": 8, "short": 4, "long": 2}
-TARGET_MIN = int(os.environ.get("VIDEO_TARGET_MIN", "90"))   # one-shot वीडियो की लक्षित लंबाई (मिनट)
+TARGET_MIN = int(os.environ.get("VIDEO_TARGET_MIN", "100"))   # one-shot वीडियो की लक्षित लंबाई (मिनट)
 
 
 def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None):

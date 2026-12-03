@@ -15,6 +15,8 @@ def plan():
     st = bot.daily_state()
     today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
     need = len(LONG_TIMES) + 1
+    if os.environ.get("REDO_LAST", "no").lower() in ("yes", "1", "true", "haan", "हाँ"):
+        st["i"] = max(0, st["i"] - need)                      # पिछली दौड़ के वही 6 टॉपिक दोबारा
     if st["i"] + need > len(st["topics"]):                     # टॉपिक कम: नए खुद चुनो
         try:
             new = autopilot.new_topics(agent.simple, agent.web_search, done=st["topics"], k=max(10, need))
