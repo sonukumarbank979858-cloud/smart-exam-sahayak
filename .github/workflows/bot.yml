@@ -67,7 +67,7 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           RUN_SECONDS: "20100"
           VIDEO_RES: "1080"
-          VIDEO_TARGET_MIN: "90"
+          VIDEO_TARGET_MIN: "100"
       - name: Save memory
         if: always()
         uses: actions/cache/save@v4
