@@ -1,0 +1,93 @@
+name: Daily 6 videos (5 long + 1 Short)
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 18 * * *"   # रोज़ 00:10 IST
+concurrency:
+  group: daily6
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - id: p
+        run: python factory.py plan
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          GATEWAY_TOKEN: ${{ secrets.GATEWAY_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          VIDEO_RES: "1080"
+          VIDEO_TARGET_MIN: "90"
+  make:
+    needs: plan
+    if: ${{ needs.plan.outputs.jobs != '[]' && needs.plan.outputs.jobs != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install system packages (retry, switch mirror if one hangs)
+        timeout-minutes: 15
+        continue-on-error: true   # apt अटके तब भी bot चालू हो (बात-चीत, अपलोड, फ़ॉर्म चलते रहें)
+        run: |
+          PKGS="fonts-noto-core fonts-noto-extra libpango-1.0-0 libpangoft2-1.0-0 libfribidi0 libharfbuzz0b libraqm0 ffmpeg poppler-utils ghostscript"
+          for i in 1 2 3; do
+            if [ $i -ge 2 ]; then
+              echo "mirror बदल रहा हूँ (try $i)"
+              M=$([ $i -eq 2 ] && echo http://azure.archive.ubuntu.com/ubuntu || echo http://archive.ubuntu.com/ubuntu)
+              for f in /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/*.sources /etc/apt/sources.list; do
+                [ -f "$f" ] && sudo sed -i -E "s#https?://[^ ]*archive\.ubuntu\.com/ubuntu/?#$M/#g" "$f" || true
+              done
+            fi
+            timeout 90 sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update && \
+            timeout 180 sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends $PKGS && break
+            echo retry $i; sleep 5
+          done
+      - name: ffmpeg fallback (static build) if apt failed
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            curl -sSL --max-time 180 https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz -o /tmp/ff.tar.xz && \
+            tar -xf /tmp/ff.tar.xz -C /tmp && sudo cp /tmp/ffmpeg-*-amd64-static/ffmpeg /tmp/ffmpeg-*-amd64-static/ffprobe /usr/local/bin/
+          fi
+          ffmpeg -version | head -1 || echo "ffmpeg नहीं मिला — वीडियो नहीं बनेगा, बाकी काम चलेंगे"
+      - run: mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && (fc-cache -f || true)
+      - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
+      - run: python factory.py make "$JOB"
+        env:
+          JOB: ${{ toJSON(matrix.job) }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          GATEWAY_TOKEN: ${{ secrets.GATEWAY_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          VIDEO_RES: "1080"
+          VIDEO_TARGET_MIN: "90"
