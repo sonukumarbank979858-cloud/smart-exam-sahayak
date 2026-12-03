@@ -52,3 +52,18 @@ fun main() {
 ```
 - Android में EditText का text/intent extras अक्सर null आते हैं — `?: ""` से default दो।
 - आम गलती: `!!` हर जगह लगाना — null पर app crash हो जाता है। `?.`, `?:` या `if (x != null)` इस्तेमाल करो।
+
+## दिन 4 (04-12-2026): Telegram bot — लंबा जवाब टुकड़ों में भेजना
+- Telegram एक संदेश में अधिकतम 4096 अक्षर लेता है; ज़्यादा भेजोगे तो sendMessage error देगा।
+- जवाब को लाइन की सीमा पर काटो (शब्द/लाइन बीच में न टूटे) और हर टुकड़ा अलग भेजो।
+```python
+def split_msg(text, limit=4096):
+    parts = []
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        if cut <= 0: cut = limit
+        parts.append(text[:cut]); text = text[cut:].lstrip("\n")
+    if text: parts.append(text)
+    return parts
+```
+- आम गलती: text[:4096] से सीधे काटना — बाकी जवाब खो जाता है; और Markdown/HTML tag बीच में कटे तो parse error आता है।
