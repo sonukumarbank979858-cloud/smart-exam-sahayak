@@ -192,6 +192,7 @@ def status():
     return ("🤖 YouTube ऑटोपायलट: " + ("चालू" if st["on"] else "बंद") + "\n"
             f"• रोज़ का वीडियो अपने-आप YouTube पर, {('Public होगा ' + st['publish'] + ' बजे IST') if st['publish'] else 'तुरंत (' + st['privacy'] + ')'}\n"
             f"• टॉपिक ख़त्म होने पर नए ट्रेंडिंग टॉपिक खुद चुनेगा\n"
+            f"• हर अपलोड में थंबनेल + विवरण + अध्याय (timestamps) अपने-आप (/vidinfo से पहले देखें)\n"
             f"• comments: {'हर ' + str(st['every_h']) + ' घंटे, आपकी हाँ से' if st['comments'] == 'ask' else ('अपने-आप जवाब' if st['comments'] == 'auto' else 'बंद')}\n"
             f"• हर रविवार रात 8 बजे views रिपोर्ट\n\n"
             "आदेश: /auto on | off · /auto समय 18:00 · /auto तुरंत · /auto comments ask|auto|off · /auto comments (अभी देखो) · /auto report · /auto topics")

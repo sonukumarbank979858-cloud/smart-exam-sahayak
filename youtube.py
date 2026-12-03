@@ -28,11 +28,23 @@ def _get(url, params):
     r.raise_for_status(); return r.json()
 
 
+def fit_description(d, limit=4900):
+    """YouTube विवरण: '<' '>' मना हैं, सीमा 5000 अक्षर। लंबा हो तो अध्याय (0:00 … वाली लाइनें) बचाकर ऊपर का हिस्सा छोटा करो,
+    ताकि chapters कभी न कटें।"""
+    d = (d or "").replace("<", "").replace(">", "")
+    if len(d) <= limit: return d
+    m = re.search(r"(?m)^(?:⏱[^\n]*\n)?0:00(?::00)? .*(?:\n\d+:\d{2}(?::\d{2})? .*)*", d)
+    if not m: return d[:limit]
+    ch = m.group(0); rest = (d[:m.start()] + d[m.end():]).strip()
+    room = max(0, limit - len(ch) - 2)
+    return (rest[:room].rstrip() + "\n\n" + ch).strip()[:limit]
+
+
 def upload(path, title, description="", tags=None, privacy="private", thumb=None, shorts=False, publish_at=None):
     """वीडियो अपलोड करके (video_id, link) लौटाता है। publish_at (RFC3339 UTC) हो तो Private अपलोड होकर उस समय Public होता है।"""
     tok = _access(); H = {"Authorization": f"Bearer {tok}"}
     if shorts and "#shorts" not in (title + description).lower(): description = (description + "\n#Shorts").strip()
-    meta = {"snippet": {"title": title[:100], "description": description[:4900], "tags": (tags or [])[:30],
+    meta = {"snippet": {"title": title[:100], "description": fit_description(description), "tags": (tags or [])[:30],
                         "categoryId": "27", "defaultLanguage": "hi", "defaultAudioLanguage": "hi"},
             "status": {"privacyStatus": "private" if publish_at else privacy, "selfDeclaredMadeForKids": False}}
     if publish_at: meta["status"]["publishAt"] = publish_at
@@ -61,7 +73,7 @@ def upload(path, title, description="", tags=None, privacy="private", thumb=None
 def set_title(vid, title, description="", tags=None):
     """पहले से डाले वीडियो का शीर्षक/विवरण बदलो।"""
     H = {"Authorization": f"Bearer {_access()}", "Content-Type": "application/json; charset=UTF-8"}
-    body = {"id": vid, "snippet": {"title": title[:100], "description": description[:4900], "tags": (tags or [])[:30],
+    body = {"id": vid, "snippet": {"title": title[:100], "description": fit_description(description), "tags": (tags or [])[:30],
                                    "categoryId": "27", "defaultLanguage": "hi", "defaultAudioLanguage": "hi"}}
     r = requests.put("https://www.googleapis.com/youtube/v3/videos?part=snippet", headers=H, data=json.dumps(body), timeout=60)
     r.raise_for_status()

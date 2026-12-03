@@ -691,8 +691,10 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
 
     if progress: progress("🎨 स्लाइडें बना रहा हूँ…")
     cjobs, t0 = [], 0.0
+    script["slide_starts"] = [None] * len(slides)             # अध्याय (chapters) के लिए हर स्लाइड का असली शुरू-समय
     for i, (s, st) in enumerate(zip(slides, steps), 1):
         prev = None
+        if st: script["slide_starts"][i - 1] = round(t0, 2)
         for j, (rv, say, pad) in enumerate(st):
             aj = f"{wd}/a{i}_{j}.mp3"
             dur = academy.frames_dur(duration(aj) + pad + 0.1)
@@ -720,6 +722,7 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
     slides, title = script["slides"], script.get("title", "")
     clips, t0 = [], 0.0
     script.setdefault("part", "फटाफट रिवीज़न")
+    if style == "story": script["slide_starts"] = []
     raw = f"{wd}/voice.raw"
     rawfh = open(raw, "wb") if style != "story" else None
     started = time.time()
@@ -729,6 +732,8 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
         if progress and (i == 1 or i % 20 == 0):
             progress(f"🎬 सीन {i}/{len(slides)} बन रहा है… ({(time.time() - started) / 60:.0f} मिनट लगे)")
         a = tts(s.get("narration", s.get("heading", "")), f"{wd}/a{i}.mp3", voice, rate)
+        script["slide_starts"].append(round(t0, 2))
+        t0 += duration(a) + (0.8 if s.get("kind") == "section" else 0.6)   # section_clip/story_clip की लंबाई
         if s.get("kind") == "section":
             clips.append(section_clip(section_png(s["heading"], f"{wd}/s{i}.png"), a, f"{wd}/c{i}.mp4")); continue
         pic = f"{wd}/p{i-1}.jpg" if s.get("reuse_pic") and os.path.exists(f"{wd}/p{i-1}.jpg") else \
@@ -750,7 +755,8 @@ def make_any_video(script, style="slides", voice="arjun", rate="+0%", progress=N
     else:
         run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart", out])
     script["video_full"] = out
-    script["video_minutes"] = round(duration(out) / 60, 1)
+    script["video_seconds"] = round(duration(out), 2)
+    script["video_minutes"] = round(script["video_seconds"] / 60, 1)
     send = out
     if shrink and os.path.getsize(out) > TG_LIMIT:
         small = f"{wd}/video_small.mp4"
@@ -772,14 +778,15 @@ THUMB_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{
  color:#fff; font-size:34px; font-weight:800; padding:10px 24px; border-radius:10px }}"""
 
 
-def thumbnail_pro(ai, topic, title, wd, kind="oneshot"):
+def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None):
     """चैनल जैसी थंबनेल: बाएँ-दाएँ AI तस्वीरें, अध्याय रिबन, बड़ा पीला शीर्षक, English उपशीर्षक, MCQ बॉक्स, परीक्षा पट्टी, 100% सील।"""
     import thumb
     info = {}
     try:
         info = json.loads(ai(f"YouTube thumbnail for Hindi exam-prep video on '{topic}'. Return JSON "
                              '{"en": short English title (max 32 chars), "left": English image prompt of the main subject, '
-                             '"right": English image prompt of a second related subject (person/object), both on dark blue background}',
+                             '"right": English image prompt of a second related subject (person/object), both on dark blue background, '
+                             '"subject": Hindi name of the school/college subject only, e.g. इतिहास / हिंदी साहित्य / जीव विज्ञान}',
                              as_json=True))
     except Exception: traceback.print_exc()
     # थंबनेल पर विकिपीडिया की बेमेल फ़ोटो (जैसे चश्मा) नहीं: सिर्फ़ AI तस्वीर; न मिले तो दूसरी तस्वीर दोहराओ
@@ -792,8 +799,9 @@ def thumbnail_pro(ai, topic, title, wd, kind="oneshot"):
     clean = re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
     opts = {"story": dict(band="पूरी कहानी हिंदी में", boxes=("STORY", "आसान भाषा|पूरा इतिहास")),
             "slides": dict(band="फटाफट रिवीज़न", boxes=("MCQ", "Important|Questions"))}.get(kind, {})
+    badge = thumb.badge_text(topic, info.get("subject", "")) if badge is None else badge
     return thumb.make(clean, f"{wd}/thumb.jpg", en=(info.get("en") or "")[:40],
-                      chapter=f"अध्याय {m_.group(2)}" if m_ else "", pics=pics, **opts)
+                      chapter=f"अध्याय {m_.group(2)}" if m_ else "", pics=pics, badge=badge, **opts)
 
 
 def thumbnail(title, pic, out_png, tag="ONE SHOT"):
@@ -815,7 +823,7 @@ def _hashtag(t):
 
 def youtube_meta(ai, title, topic, link=""):
     p = (f"For a Hindi YouTube video '{title}' on '{topic}' (channel Smart Exam Academy, Bihar exam prep) write JSON "
-         "{\"title\": SEO title max 95 chars Hindi+English, \"description\": 120-200 word Hindi description, NO links, NO placeholders, NO hashtags, "
+         "{\"title\": SEO title max 95 chars Hindi+English, \"description\": 120-200 word Hindi description of only what the topic covers, NO links, NO placeholders, NO hashtags, NO dates, NO years, NO prices, NO exam dates or claims you are not sure of, "
          "\"hashtags\": [5 hashtags in English letters only, no spaces, e.g. BharatvarshKiAvdharna], \"tags\": [15 tags]}")
     try:
         m = json.loads(ai(p, as_json=True))

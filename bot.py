@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot
+import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -20,6 +20,8 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /form साइट-लिंक | कौन-सा फ़ॉर्म — कदम-दर-कदम फ़ॉर्म भरना (scholarship/admission/job)\n"
         "  उदाहरण: /form https://pmsonline.bih.nic.in | post-matric scholarship नया आवेदन\n"
         "  हर जानकारी आपसे पूछूँगा, screenshot भेजूँगा; captcha/OTP/final submit पर रुकूँगा, भुगतान और पासवर्ड/बैंक वाला हिस्सा आप खुद भरेंगे।\n"
+        "• फ़ोटो पढ़ना (फ़ोटो भेजते समय caption में लिखिए):\n"
+        "  'हल करो' → सवाल का कदम-दर-कदम हल · 'पढ़ो' → हिंदी/English text हूबहू · 'mcq बनाओ' → फ़ोटो से 5 MCQ\n"
         "• फोटो/PDF भेजिए — पढ़कर समझाऊँगा। कोड लिखवाइए — चलाकर जाँचूँगा।\n"
         "• /models, /model kimi (auto = अपने-आप) · याद रखो … · /yaad · /reset\n"
         "• /mcq विषय | इकाई/टॉपिक | संख्या\n"
@@ -34,6 +36,8 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /story टॉपिक | सीन — कहानी/डॉक्यूमेंट्री वीडियो (अशोक वाले वीडियो जैसा)\n"
         "• /oneshot अध्याय — पूरा वन-शॉट: हिंदी अर्थ + MCQ + लघु + दीर्घ प्रश्न (मानव रोग वाले जैसा)\n"
         "• /daily — रोज़ 12:10 PM का वीडियो: /daily list, /daily add टॉपिक, /daily off, /daily on, /daily now\n"
+        "• /vidinfo — आख़िरी वीडियो का YouTube विवरण + अध्याय (timestamps) देखें, थंबनेल भी (कुछ अपलोड नहीं होता)\n"
+        "  हर नए वीडियो के साथ अपने-आप: बड़ा हिंदी थंबनेल (विषय/सेमेस्टर बैज), सारांश, टॉपिक सूची, अध्याय, हैशटैग\n"
         "• /auto — YouTube ऑटोपायलट: रोज़ का वीडियो अपने-आप अपलोड (तय समय पर Public), नए टॉपिक, comments के जवाब, हर रविवार रिपोर्ट\n"
         "• फ़ॉर्म के काग़ज़ (फ़ोटो के साथ caption में या पहले लिखकर):\n"
         "  फ़ोटो 20-50kb 200x230 · signature 10-20kb 140x60 · photo ssc · sign ssc · photo bpsc · photo ibps\n"
@@ -200,17 +204,24 @@ def produce(chat, kind, topic, n=None, auto=False):
     say(f"⏱ बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे।")
     fid = deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
     th = None
+    series = next((x.get("series", "") for x in sc.get("slides", []) if x.get("kind") == "intro"), "")
     try:
-        th = media.thumbnail_pro(gemini, topic, title, wd, kind)
+        badge = __import__("thumb").badge_text(topic, series) or None   # None = AI के बताए विषय से
+        th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge)
         with open(th, "rb") as f:
             tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
-    say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{meta.get('description','')}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
+    chs = vidmeta.from_script(sc)                       # असली स्लाइड-समय से अध्याय (0:00, ≥3, हर एक ≥10 सेकंड)
+    desc = vidmeta.description(meta.get("title") or title, sc, meta, chs)
+    say(f"📺 YouTube शीर्षक:\n{meta.get('title','')}\n\n📝 विवरण:\n{desc}\n\n🏷 टैग: {', '.join(meta.get('tags', []))}"[:4000])
     e = None
     try:
         e = vlib.add(sc.get("video_full") or path, meta.get("title") or title, fid, thumb=th, tags=meta.get("tags", []),
-                     description=(meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip())
+                     description=desc)
+        e["chapters"], e["seconds"] = chs, sc.get("video_seconds") or 0
+        e["topics"] = vidmeta.topic_list(sc)
+        vlib.update(e)
     except Exception: traceback.print_exc()
     if auto and e and autopilot.state()["on"] and youtube.ready():
         do_upload(chat, e, auto=True)          # ऑटोपायलट: बिना पूछे YouTube पर (तय समय पर Public)
@@ -244,7 +255,8 @@ def _meta_for(e, title):
     try:
         meta = media.youtube_meta(gemini, title, title)
         e["title"] = title if title else (meta.get("title") or title)
-        e["description"] = (meta.get("description", "") + "\n\n" + " ".join("#" + h for h in meta.get("hashtags", []))).strip()
+        sc = {"title": e["title"], "slides": [{"heading": t} for t in e.get("topics") or []], "video_seconds": e.get("seconds") or 0}
+        e["description"] = vidmeta.description(e["title"], sc, meta, [tuple(c) for c in e.get("chapters") or []])
         e["tags"] = meta.get("tags", [])
     except Exception:
         traceback.print_exc(); e["title"] = title
@@ -329,7 +341,8 @@ def do_upload(chat, e, auto=False):
         if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।")
         pa = autopilot.publish_at() if auto else None
         kw = {"publish_at": pa[0]} if pa else {}
-        vid, link = youtube.upload(path, title, e.get("description", ""), e.get("tags"),
+        desc = vidmeta.ensure_chapters(e.get("description", ""), e.get("chapters"), e.get("seconds") or 0)   # अध्याय कभी न छूटें
+        vid, link = youtube.upload(path, title, desc, e.get("tags"),
                                    autopilot.state()["privacy"] if auto else "private",
                                    vlib.local_thumb(e), e.get("shorts"), **kw)
         e["yt"], e["yt_id"] = link, vid
@@ -343,6 +356,20 @@ def do_upload(chat, e, auto=False):
                    "शीर्षक बदलना हो तो लिखिए: शीर्षक बदलो नया शीर्षक")
     except Exception as ex:
         traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
+
+def vid_info(chat):
+    """आख़िरी बने वीडियो का YouTube विवरण + अध्याय + थंबनेल — सिर्फ़ दिखाना, कुछ अपलोड/Public नहीं।"""
+    lib = vlib.load()
+    e = lib[0] if lib else None
+    txt = vidmeta.preview(e)
+    for k in range(0, len(txt), 3900): send(chat, txt[k:k + 3900])
+    th = vlib.local_thumb(e) if e else None
+    if th:
+        try:
+            with open(th, "rb") as f:
+                tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
+        except Exception: traceback.print_exc()
+    if e and not e.get("yt"): send(chat, "⬆️ YouTube पर डालना हो तो लिखिए: अपलोड")
 
 def remember_sc(chat, sc):
     """PDF नोट्स के लिए पिछले वीडियो की स्लाइड रखो (Drive पर भी, ताकि रीस्टार्ट के बाद मिले)।"""
@@ -612,7 +639,7 @@ def form_task(chat, arg, msg=None):
 
 def handle(msg):
     chat = msg["chat"]["id"]; uid = msg["from"]["id"]; text = (msg.get("text") or "").strip()
-    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help|form)\b", text, re.I):
+    if re.match(r"^(daily|story|oneshot|mcq|video|audio|script|models|model|yaad|reset|help|form|vidinfo)\b", text, re.I):
         text = "/" + text  # स्लैश भूल गए तो भी कमांड चले
     if text.startswith("/id"):
         return send(chat, f"आपका ID: {uid}")
@@ -626,6 +653,8 @@ def handle(msg):
         arg = re.sub(r"^/?(auto|ऑटो|autopilot)\s*", "", text, flags=re.I)
         tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
         return autopilot.command(send, chat, arg, agent.simple, agent.web_search, daily_state())
+    if re.match(r"^/(vidinfo|ytinfo)\b", text, re.I) or text in ("विवरण दिखाओ", "वीडियो विवरण", "अध्याय दिखाओ"):
+        return vid_info(chat)
     if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
         m = agent.load_mem(); m["facts"].append(text.split(maxsplit=2)[-1]); agent.save_mem(m)
         return send(chat, "✅ याद कर लिया।")
@@ -784,6 +813,14 @@ def handle(msg):
         m = agent.load_mem(); m["facts"] = []; agent.save_mem(m); return send(chat, "सब याद मिटा दी।")
     if text.startswith("/reset"):
         m = agent.load_mem(); m["history"].pop(str(chat), None); agent.save_mem(m); return send(chat, "नई बातचीत शुरू।")
+    if msg.get("photo") and photoread.detect_mode(msg.get("caption", "")):
+        try:
+            pp = [download(msg["photo"][-1]["file_id"], f"/tmp/pr_{int(time.time())}.jpg")]
+            tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
+            if photoread.handle(lambda t: send(chat, t), agent.chat, pp, msg.get("caption", "")):
+                return
+        except Exception as e:
+            print("photoread", e)
     images, files = [], {}
     if msg.get("photo"):
         images.append(open(download(msg["photo"][-1]["file_id"], f"/tmp/ph_{int(time.time())}.jpg"), "rb").read())

@@ -83,10 +83,57 @@ def split_title(title):
     return [" ".join(words[:best]), " ".join(words[best:])]
 
 
+SUBJECTS = [("हिंदी साहित्य", r"हिंदी साहित्य|hindi lit|कविता|कहानी|उपन्यास|नाटक|कबीर|तुलसी|सूर|प्रेमचंद|निराला|छायावाद|रीतिकाल|भक्तिकाल"),
+            ("हिंदी", r"हिंदी|hindi|व्याकरण|संधि|समास"), ("English", r"\benglish\b|grammar|अंग्रेज़ी|अंग्रेजी"),
+            ("इतिहास", r"इतिहास|history|साम्राज्य|मौर्य|मुग़ल|मुगल|गुप्त|पुनर्जागरण|क्रांति|आंदोलन"),
+            ("राजनीति विज्ञान", r"राजनीति|political|संविधान|constitution|लोकतंत्र"), ("भूगोल", r"भूगोल|geograph|नदी|नदियाँ|जलवायु|पर्वत"),
+            ("अर्थशास्त्र", r"अर्थशास्त्र|econom|राष्ट्रीय आय|मुद्रा|बजट"), ("समाजशास्त्र", r"समाजशास्त्र|sociolog"),
+            ("मनोविज्ञान", r"मनोविज्ञान|psycholog"), ("दर्शनशास्त्र", r"दर्शन|philosoph"),
+            ("जीव विज्ञान", r"जीव विज्ञान|biolog|रोग|कोशिका|मानव शरीर|पादप|प्राणी"), ("भौतिकी", r"भौतिक|physics|ध्वनि|प्रकाश|गति|विद्युत"),
+            ("रसायन", r"रसायन|chemi|अम्ल|क्षार|तत्व"), ("गणित", r"गणित|math|बीजगणित|त्रिकोणमिति"),
+            ("कॉमर्स", r"commerce|accountan|लेखा|वाणिज्य|business"), ("सामान्य ज्ञान", r"सामान्य ज्ञान|\bgk\b|general knowledge|current affairs")]
+ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
+
+
+def badge_text(topic, subject=""):
+    """टॉपिक/विषय से छोटा बैज: 'इतिहास • सेमेस्टर 2 • MJC-4'। पक्का पता न चले तो वह हिस्सा छोड़ो (अंदाज़ा नहीं)।"""
+    t = f"{topic} {subject}"
+    out = []
+    sub = re.sub(r"\s*(सीरीज़|सीरीज|series)\s*$", "", str(subject or ""), flags=re.I).strip()
+    if not sub:
+        sub = next((name for name, rx in SUBJECTS if re.search(rx, t, re.I)), "")
+    if sub: out.append(sub[:18])
+    m = re.search(r"(?:सेमेस्टर|semester|sem)\s*[-:.]?\s*(\d{1,2}|viii|vii|vi|iv|v|iii|ii|i)\b", t, re.I)
+    if m:
+        v = m.group(1).lower(); out.append(f"सेमेस्टर {ROMAN.get(v, v)}")
+    m = re.search(r"\b(MJC|MIC|MDC|AEC|SEC|VAC|CC|GE)\s*[-–]?\s*(\d{1,2})\b", t, re.I)
+    if m: out.append(f"{m.group(1).upper()}-{m.group(2)}")
+    return " • ".join(out)
+
+
+def draw_badge(img, text, x=24, y=26):
+    """ऊपर-बाएँ सफ़ेद-पर-काला ऊँचे कंट्रास्ट वाला विषय/सेमेस्टर बैज।"""
+    if not text: return
+    d = ImageDraw.Draw(img)
+    f = fit(d, text, "hi", 380, 42, 28)
+    w = d.textlength(text, font=f)
+    pill(img, (x, y, x + w + 36, y + f.size + 26), "#ffffff", "#0b1d51", 14, 5)
+    ImageDraw.Draw(img).text((x + 18, y + 2), text, font=f, fill="#0b1d51")
+
+
+def save_jpg(img, out, limit=2 * 1024 * 1024):
+    """YouTube थंबनेल की सीमा 2 MB — ज़रूरत हो तो क्वालिटी घटाओ।"""
+    rgb = img.convert("RGB")
+    for q in (92, 88, 82, 75, 65, 55):
+        rgb.save(out, "JPEG", quality=q, optimize=True)
+        if os.path.getsize(out) < limit: break
+    return out
+
+
 def make(title, out, en="", chapter="", pics=(), band="संपूर्ण हिंदी व्याख्या",
          boxes=("MCQ", "Short & Long|Question Answer"),
          exams="SSC • Railway • Police • UPSC • BPSC", bottom="सभी प्रतियोगी परीक्षाओं के लिए महत्वपूर्ण",
-         seal=("100%", "Exam Oriented")):
+         seal=("100%", "Exam Oriented"), badge=""):
     img = Image.new("RGBA", (W, H))
     d = ImageDraw.Draw(img)
     for y in range(H):   # navy background
@@ -98,6 +145,9 @@ def make(title, out, en="", chapter="", pics=(), band="संपूर्ण ह
     pics = list(pics) + [None, None]
     if pics[0]: side_pic(img, pics[0], True)
     if pics[1]: side_pic(img, pics[1], False)
+    sc = Image.new("RGBA", (W, H), (0, 0, 0, 0))          # शीर्षक के पीछे गहरी परत — तस्वीर पर भी अक्षर साफ़ (high contrast)
+    ImageDraw.Draw(sc).rounded_rectangle((250, 110, 1030, 430), 40, fill=(4, 10, 40, 150))
+    img.alpha_composite(sc.filter(ImageFilter.GaussianBlur(18)))
     d = ImageDraw.Draw(img)
     cx, y = W // 2, 18
     # 1) red ribbon: अध्याय N / ONE SHOT
@@ -111,9 +161,9 @@ def make(title, out, en="", chapter="", pics=(), band="संपूर्ण ह
     lines = split_title(title)
     size = 150 if len(lines) == 2 else 140
     for ln in lines:
-        f = fit(d, ln, "hi", 640, size, 60)
-        ctext(img, cx, y - int(f.size * 0.28), ln, f, ("#fff59d", "#ffb300"), 7, "#4a1000", shadow=8)
-        y += int(f.size * 0.92)
+        f = fit(d, ln, "hi", 700, size, 72)
+        ctext(img, cx, y - int(f.size * 0.28), ln, f, ("#fff59d", "#ffb300"), 8, "#2a0800", shadow=8)
+        y += int(f.size * (1.0 if len(lines) == 2 else 0.92))
     # 3) English subtitle pill
     if en:
         f = fit(d, en, "en", 600, 40, 22)
@@ -153,5 +203,5 @@ def make(title, out, en="", chapter="", pics=(), band="संपूर्ण ह
         ctext(img, sx, sy - 66, seal[0], font(52, "en"), "#ffffff", 2, "#6d1b00")
         ctext(img, sx, sy + 2, seal[1].split()[0], font(26, "en"), "#ffeb3b")
         ctext(img, sx, sy + 30, " ".join(seal[1].split()[1:]), font(26, "en"), "#ffeb3b")
-    img.convert("RGB").save(out, quality=92)
-    return out
+    draw_badge(img, badge)
+    return save_jpg(img, out)
