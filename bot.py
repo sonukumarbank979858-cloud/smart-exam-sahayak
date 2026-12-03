@@ -57,7 +57,15 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• /id — आपका Telegram ID")
 
 def tg(method, **kw):
-    return requests.post(f"{TG}/{method}", timeout=70, **kw).json()
+    """Telegram API. नेटवर्क झटके (connection reset) पर 3 बार कोशिश; सिर्फ़ संदेश हो तो विफल होने पर भी
+    वीडियो बनाना न रुके ({"ok": False} लौटाओ)।"""
+    for i in range(3):
+        try:
+            return requests.post(f"{TG}/{method}", timeout=70, **kw).json()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            if "files" in kw: raise
+            print("tg retry", method, i + 1, str(e)[:120]); time.sleep(3 * (i + 1))
+    return {"ok": False, "description": "telegram network error"}
 
 def send(chat, text):
     for i in range(0, len(text), 4000):
