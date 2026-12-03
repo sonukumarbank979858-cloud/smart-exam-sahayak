@@ -1,6 +1,7 @@
-"""रिमाइंडर / अलार्म — data/reminders.json में (GitHub Actions cache से अगले run तक बचा रहता है)।
+"""रिमाइंडर / अलार्म — data/reminders.json में, और उसकी कॉपी Google Drive (reminders.json) पर।
+Drive कॉपी से bot रीस्टार्ट / Actions cache छूटने पर भी रिमाइंडर नहीं खोते।
 समय हमेशा Asia/Kolkata (IST)। पहले पक्का regex parser; वह न समझे तो AI से strict JSON।"""
-import json, os, re, threading, time
+import json, os, re, threading, time, traceback
 from datetime import datetime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -22,6 +23,9 @@ MONTHS = {"जनवरी": 1, "jan": 1, "फरवरी": 2, "फ़रवर
 E = r"(?=[\s,.!।]|$)"   # Devanagari मात्राओं के बाद \b काम नहीं करता, इसलिए यह
 
 TRIGGER = re.compile(r"^\s*/?(?:remind(?:er)?s?(?:\s+me)?|रिमाइंडर|याद\s*दिला(?:ना|ओ|इए|इये|ये|ना है|\s*देना|\s*दो|\s*दीजिए)?|अलार्म|alarm)" + E, re.I)
+# वाक्य के बीच/अंत में भी: "कल 8 बजे याद दिलाना पढ़ाई", "30 मिनट बाद याद दिलाना", "in 10 min remind me tea"
+TRIGGER_ANY = re.compile(r"(?:^|(?<=\s))/?(?:remind(?:er)?s?(?:\s+me)?|रिमाइंडर|याद\s*दिला(?:ना है|ना|ओ|इए|इये|ये|\s*देना|\s*दो|\s*दीजिए)?)" + E, re.I)
+WHEN_HINT = re.compile(r"\d|आधे|आज|कल|परसों|हर|रोज|daily|every|tomorrow|today|सुबह|शाम|रात|दोपहर", re.I)
 BARE = re.compile(r"^\s*(?:हर|रोज़|रोज|रोजाना|रोज़ाना|daily|every)\s|^\s*(?:\d+|आधे)\s*(?:मिनट|मिनिट|घंटे|घंटा|min|mins|minutes?|hours?|hrs?)\s*(?:बाद|में|later)", re.I)
 
 
@@ -33,12 +37,19 @@ def _digits(s):
     return s.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
 
 
+def has_trigger(text):
+    """'याद दिलाना/रिमाइंडर/अलार्म' कहीं भी लिखा है? (तब AI parser भी आज़माया जाता है)"""
+    t = text or ""
+    return bool(TRIGGER.match(t) or TRIGGER_ANY.search(t) or re.search(r"अलार्म|alarm", t, re.I))
+
+
 def is_reminder(text):
     t = (text or "").strip()
     if not t or "?" in t or "\n" in t.strip(): return False
     if TRIGGER.match(t): return True
     t = _digits(t)
     if re.search(r"कैसे|क्या|क्यों|कब|कितन|how|what|why", t, re.I): return False
+    if TRIGGER_ANY.search(t) and WHEN_HINT.search(t) and len(t) < 160: return True
     return bool(BARE.match(t)) and len(t) < 120 and bool(re.search(r"\d|आधे", t))
 
 
@@ -155,6 +166,7 @@ def parse_regex(text, now=None, strict=False):
     now = now or now_ist()
     s = _digits(text or "").strip()
     s = TRIGGER.sub("", s, count=1).strip()
+    s = TRIGGER_ANY.sub(" ", s).strip()
     alarm = bool(re.search(r"अलार्म|alarm", text or "", re.I))
     s = re.sub(r"अलार्म|alarm", " ", s, flags=re.I)
     rest = s
@@ -303,6 +315,23 @@ def parse(text, ask=None, now=None):
 
 
 # ---------------- storage ----------------
+DRIVE_NAME = "reminders.json"
+_DRIVE_LOCK = threading.Lock()
+_drive_mod = None
+
+
+def _drive():
+    """gdrive मॉड्यूल, अगर Drive जुड़ा है (टेस्ट में / बिना secrets के None)।"""
+    global _drive_mod
+    if _drive_mod is None:
+        try:
+            import gdrive; _drive_mod = gdrive
+        except Exception:
+            _drive_mod = False
+    try: return _drive_mod if (_drive_mod and _drive_mod.enabled()) else None
+    except Exception: return None
+
+
 def load():
     try:
         with open(FILE, encoding="utf-8") as f: st = json.load(f)
@@ -311,11 +340,45 @@ def load():
         return {"items": [], "next_id": 1}
 
 
-def save(st):
+def _write_local(st):
     os.makedirs(os.path.dirname(FILE) or ".", exist_ok=True)
     tmp = FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f: json.dump(st, f, ensure_ascii=False, indent=1)
     os.replace(tmp, FILE)
+
+
+def _push_drive():
+    """सबसे ताज़ा फ़ाइल Drive पर (अलग thread में, ताकि chat/टिक धीमा न हो)।"""
+    g = _drive()
+    if not g: return
+    with _DRIVE_LOCK:
+        try: g.write_json(DRIVE_NAME, load())
+        except Exception: traceback.print_exc()
+
+
+def save(st, sync=True):
+    st["saved_at"] = time.time()
+    _write_local(st)
+    if sync and _drive():
+        threading.Thread(target=_push_drive, daemon=True).start()
+
+
+def restore(remote=None):
+    """bot शुरू होते समय: Drive वाली कॉपी लोकल से नई हो (या लोकल न हो) तो वही लो।
+    remote दिया हो (टेस्ट) तो Drive नहीं पढ़ा जाता। लौटाता है 'drive' / 'local' / 'none'।"""
+    if remote is None:
+        g = _drive()
+        if not g: return "local" if os.path.exists(FILE) else "none"
+        try: remote = g.read_json(DRIVE_NAME)
+        except Exception: traceback.print_exc(); remote = None
+    with LOCK:
+        local = load() if os.path.exists(FILE) else None
+        if isinstance(remote, dict) and isinstance(remote.get("items"), list) and \
+                (local is None or remote.get("saved_at", 0) > local.get("saved_at", 0)):
+            remote.setdefault("next_id", 1)
+            _write_local(remote); return "drive"
+        if local is not None and _drive(): threading.Thread(target=_push_drive, daemon=True).start()
+        return "local" if local is not None else "none"
 
 
 def add(chat, r):
@@ -358,7 +421,7 @@ def listing(chat, now=None):
     if not items: return "अभी कोई रिमाइंडर नहीं है।\nजोड़ने के लिए: याद दिलाना कल 10 बजे दवा लेना"
     lines = [f"{k}. {'⏰' if i.get('alarm') else '🔔'} {fmt_when(i['due'], now)} — {i['text']} {fmt_repeat(i.get('repeat'))}".rstrip()
              for k, i in enumerate(items, 1)]
-    return "📋 आपके रिमाइंडर:\n" + "\n".join(lines) + "\n\nहटाने के लिए: /remind हटाओ 2"
+    return "📋 आपके रिमाइंडर:\n" + "\n".join(lines) + "\n\nहटाने के लिए: /remind delete 2"
 
 
 def delete(chat, n):
@@ -388,7 +451,7 @@ def tick(send, voice=None, now_ts=None):
             head = "⏰🔔 अलार्म!" if it.get("alarm") else "🔔 याद दिलाना:"
             msg = f"{head} {it['text']}\n🕒 {when:%H:%M} IST"
             if late:
-                msg += f"\n⌛ देर से — असल समय {when:%d-%m %H:%M} था (उस वक़्त bot रीस्टार्ट हो रहा था)"
+                msg += f"\n⌛ (देर से) — असल समय {when:%d-%m %H:%M} था (उस वक़्त bot रीस्टार्ट हो रहा था)"
             if it.get("alarm"):
                 msg += " · (1/3)"
                 for k in (2, 3):
@@ -411,7 +474,10 @@ def tick(send, voice=None, now_ts=None):
 
 
 def loop(send, voice=None, every=15, stop=None):
-    """अलग thread में चलता है, ताकि लंबा वीडियो बनते समय भी रिमाइंडर समय पर जाए।"""
+    """अलग thread में चलता है, ताकि लंबा वीडियो बनते समय भी रिमाइंडर समय पर जाए।
+    पहले Drive से ताज़ा कॉपी लो; फिर पहली tick में bot बंद रहते छूटे रिमाइंडर '(देर से)' लिखकर जाते हैं।"""
+    try: restore()
+    except Exception as e: print("reminder restore fail", e)
     while not (stop and stop.is_set()):
         try: tick(send, voice)
         except Exception as e: print("reminder tick fail", e)

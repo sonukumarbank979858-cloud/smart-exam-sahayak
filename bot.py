@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot
+import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot, quiz
 from datetime import datetime
 
 TOKEN = os.environ["TELEGRAM_TOKEN"].strip()
@@ -42,8 +42,11 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "• फ़ॉर्म के काग़ज़ (फ़ोटो के साथ caption में या पहले लिखकर):\n"
         "  फ़ोटो 20-50kb 200x230 · signature 10-20kb 140x60 · photo ssc · sign ssc · photo bpsc · photo ibps\n"
         "  pdf बनाओ (फिर फ़ोटो भेजिए, अंत में 'बस') · pdf छोटा 200kb · pdf जोड़ो (फिर PDF भेजिए, अंत में 'बस')\n"
-        "• रिमाइंडर: याद दिलाना कल 10 बजे दवा लेना · हर दिन 7 बजे पढ़ाई · 30 मिनट बाद पानी\n"
-        "  अलार्म कल सुबह 5 बजे उठना · /reminders (सूची) · /remind हटाओ 2\n"
+        "• /quiz हिंदी साहित्य 10 — मॉक टेस्ट: Telegram quiz में एक-एक प्रश्न (अधिकतम 20), अंत में स्कोर कार्ड\n"
+        "  /quiz video (पिछले वीडियो के MCQ) · /quiz score (पिछले स्कोर) · /quiz रोको\n"
+        "• रिमाइंडर: कल 8 बजे याद दिलाना पढ़ाई · 30 मिनट बाद याद दिलाना पानी · हर रोज़ सुबह 6 बजे याद दिलाना उठना\n"
+        "  अलार्म कल सुबह 5 बजे उठना · /remind list (सूची) · /remind delete 2 (हटाना)\n"
+        "  (Drive पर सहेजे जाते हैं; bot रीस्टार्ट में छूटे तो वापस आते ही '(देर से)' लिखकर आते हैं)\n"
         "• RTPS बिहार (जाति/आय/निवास प्रमाण-पत्र, अंचल स्तर):\n"
         "  मेरी जानकारी (एक बार भरें) · मेरी जानकारी दिखाओ · बदलो मोबाइल 98xxxxxxxx · मेरी जानकारी मिटाओ\n"
         "  RTPS जाति प्रमाण पत्र बनाओ · RTPS आय प्रमाण पत्र बनाओ · RTPS निवास प्रमाण पत्र बनाओ · RTPS स्थिति <आवेदन संख्या>\n"
@@ -556,7 +559,7 @@ REM_LIST_RE = re.compile(r"^\s*/?(?:reminders|रिमाइंडर सूच
 REM_DEL_RE = re.compile(r"^\s*/?(?:remind|रिमाइंडर|reminder|अलार्म)\s*(?:हटाओ|हटा दो|delete|del|remove|rm|मिटाओ)\s*(\d+)\s*$", re.I)
 REM_USAGE = ("⏰ ऐसे लिखिए:\n• याद दिलाना कल 10 बजे दवा लेना\n• हर दिन 7 बजे पढ़ाई\n• 30 मिनट बाद पानी\n"
              "• हर सोमवार शाम 6 बजे टेस्ट\n• अलार्म कल सुबह 5 बजे उठना (3 बार बजेगा + आवाज़)\n"
-             "• /reminders — सूची · /remind हटाओ 2 — हटाना")
+             "• /remind list — सूची · /remind delete 2 — हटाना")
 
 
 def reminder_handle(chat, text):
@@ -568,7 +571,7 @@ def reminder_handle(chat, text):
     if re.match(r"^\s*/?(remind|reminder|रिमाइंडर|अलार्म|alarm|याद दिलाना)\s*$", text, re.I):
         send(chat, REM_USAGE); return True
     if not reminders.is_reminder(text): return False
-    if reminders.TRIGGER.match(text):
+    if reminders.has_trigger(text):
         r = reminders.parse(text, ask=lambda p: agent.simple(p, as_json=True))
     else:   # 'याद दिलाना' नहीं लिखा: सिर्फ़ पक्का regex, वरना आम बातचीत की तरह
         r = reminders.parse_regex(text, strict=True)
@@ -581,7 +584,7 @@ def reminder_handle(chat, text):
            f"🕒 {reminders.fmt_when(it['due'])} IST {reminders.fmt_repeat(it.get('repeat'))}".rstrip())
     if r.get("guessed"): msg += f"\n(ℹ️ {r['guessed']})"
     if it["alarm"]: msg += "\n📢 उस समय 3 संदेश (1-1 मिनट पर) + आवाज़ आएगी। फ़ोन में इस bot की notification आवाज़ तेज़ रखिए।"
-    msg += f"\nग़लत हो तो: /remind हटाओ {n}"
+    msg += f"\nग़लत हो तो: /remind delete {n}"
     send(chat, msg); return True
 
 
@@ -598,6 +601,30 @@ def alarm_voice(chat, text):
     except Exception: traceback.print_exc()
     with open(mp3, "rb") as f:
         tg("sendAudio", data={"chat_id": chat, "caption": "⏰ अलार्म"}, files={"audio": ("alarm.mp3", f)})
+
+
+# ---------------- मॉक टेस्ट क्विज़ (Day 8) ----------------
+def send_poll(data):
+    return tg("sendPoll", data=data)
+
+
+def last_script_for_quiz():
+    sc = LAST_SC.get(OWNER) or next(iter(LAST_SC.values()), None)
+    if not sc and gdrive.enabled():
+        sc = gdrive.read_json("last_script.json")
+    return sc
+
+
+def quiz_handle(chat, text):
+    return quiz.handle(chat, text, lambda p: agent.simple(p, as_json=True), send_poll, send, last_script_for_quiz,
+                       typing=lambda: tg("sendChatAction", data={"chat_id": chat, "action": "typing"}))
+
+
+def quiz_answer(pa):
+    """poll_answer update (क्विज़ के जवाब) — सिर्फ़ मालिक के।"""
+    if OWNER and (pa.get("user") or {}).get("id") != OWNER: return False
+    try: return quiz.on_answer(pa, send_poll, send)
+    except Exception: traceback.print_exc(); return False
 
 
 # ---------------- RTPS बिहार (Day 4) ----------------
@@ -660,6 +687,8 @@ def handle(msg):
         return send(chat, "✅ याद कर लिया।")
     if text in ("/start", "/help") or (not text and not msg.get("photo") and not msg.get("document")):
         return send(chat, HELP)
+    if quiz_handle(chat, text):
+        return
     if rtps_handle(chat, text):
         return
     if docs_handle(chat, msg, msg.get("caption", "").strip() if (msg.get("photo") or msg.get("document")) and not text else text):
@@ -855,6 +884,7 @@ class IO:
             r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
             for u in r.get("result", []):
                 OFFSET = u["update_id"] + 1
+                if "poll_answer" in u: quiz_answer(u["poll_answer"]); continue
                 m = u.get("message") or {}
                 if m.get("chat", {}).get("id") != self.chat: continue
                 files = {}
@@ -871,6 +901,7 @@ class IO:
         r = tg("getUpdates", data={"timeout": wait, "offset": OFFSET})
         for u in r.get("result", []):
             OFFSET = u["update_id"] + 1
+            if "poll_answer" in u: quiz_answer(u["poll_answer"]); continue
             m = u.get("message") or {}
             if m.get("chat", {}).get("id") == self.chat:
                 return m.get("text") or m.get("caption") or ""
@@ -904,6 +935,8 @@ def main():
             r = tg("getUpdates", data={"timeout": 50, "offset": OFFSET})
             for u in r.get("result", []):
                 OFFSET = u["update_id"] + 1
+                if "poll_answer" in u:
+                    quiz_answer(u["poll_answer"]); continue
                 if "message" in u:
                     try: handle(u["message"])
                     except Exception as e:
