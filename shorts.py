@@ -206,7 +206,7 @@ def make(ai, topic, progress=None, voice="arjun"):
     d = quiz_script(ai, topic)
     subject = (d.get("subject") or "सामान्य ज्ञान")[:14]
     qs = [m for m in d.get("mcqs", []) if len(m.get("options", [])) == 4][:5]
-    wd = tempfile.mkdtemp(prefix="short_", dir=os.environ.get("TMPDIR", "/workspace/work/cmp"))
+    wd = tempfile.mkdtemp(prefix="short_", dir=os.environ.get("TMPDIR") if os.path.isdir(os.environ.get("TMPDIR") or "/nonexistent") else None)
     segs = []; th = pick_theme(topic, subject)
     # हर प्रश्न की तस्वीर पहले ही (साथ-साथ); कुछ न मिले तो थीम-चिह्न — Short कभी न रुके
     pics = [f"{wd}/q{n}.jpg" for n in range(1, len(qs) + 1)]

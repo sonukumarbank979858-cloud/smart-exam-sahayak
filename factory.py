@@ -23,7 +23,8 @@ def plan():
     jobs = []
     for k, t in enumerate(LONG_TIMES):
         i = st["i"] + k
-        kind = "story" if (i + 1) % 3 == 0 else "oneshot"      # हर तीसरा वीडियो कहानी (पहले जैसा नियम)
+        # सभी 5 लंबे वीडियो ~90 मिनट के वन-शॉट (DAILY_STORY=1 हो तो हर तीसरा कहानी)
+        kind = "story" if os.environ.get("DAILY_STORY") == "1" and (i + 1) % 3 == 0 else "oneshot"
         jobs.append({"n": k + 1, "kind": kind, "topic": st["topics"][i % len(st["topics"])], "publish": t})
     jobs.append({"n": need, "kind": "short", "topic": st["topics"][(st["i"] + len(LONG_TIMES)) % len(st["topics"])],
                  "publish": SHORT_TIME})
