@@ -654,7 +654,7 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     लक्ष्य (target_min, डिफ़ॉल्ट 90 मिनट) पूरा होने तक और हिंदी अर्थ / MCQ जोड़ते जाओ।"""
     import academy
     target_min = TARGET_MIN if target_min is None else target_min
-    sizes = sizes or {"terms": 100, "mcq": 25, "short": 8, "long": 4}
+    sizes = sizes or {"terms": 100, "mcq": 15, "short": 8, "long": 4}
     meta = {}
     try:
         meta = json.loads(ai(f'For the exam chapter "{topic}" return JSON {{"series": "<subject in Hindi> सीरीज़ (e.g. जीव विज्ञान सीरीज़)", '
