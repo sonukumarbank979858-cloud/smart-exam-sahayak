@@ -425,30 +425,22 @@ def _hiwiki_image(text, out):
 IMG_CACHE = os.path.join(os.environ.get("DATA_DIR", "data"), "img_cache")
 
 
-def slide_image(s, out, theme=None):
-    """एक स्लाइड/प्रश्न की दाएँ वाली तस्वीर — कभी fail नहीं होती।
-    विषय: image_prompt (English) → AI से छोटा English विषय → प्रश्न के अंग्रेज़ी शब्द; फिर get_image की सब स्रोत;
-    डिस्क cache (data/img_cache, विषय के हिसाब से); कुछ न मिले/कोई गड़बड़ हो तो थीम का विषय-चिह्न (slidethemes.emblem)।
-    s['pic_source'] में लिखता है: 'cache' | 'net' | 'emblem'।"""
-    import hashlib
+def slide_image(s, out, theme=None, view=None):
+    """एक स्लाइड/प्रश्न की दाएँ वाली तस्वीर — कभी fail नहीं होती। (imgfind.py में पूरा तरीका)
+    view: 'q' = प्रश्न-दृश्य (विषय की तस्वीर, उत्तर न खुले) | 'a' = उत्तर-दृश्य (सही उत्तर की तस्वीर)।
+    None = MCQ में 'q', बाक़ी में 'a'। खोज सही *उत्तर* से: AI से English Wikipedia नाम, या हिंदी Wikipedia/Wikidata
+    से English नाम → Wikipedia लेख की मुख्य फ़ोटो (high-res) → Commons → Openverse → आख़िर में AI-चित्र।
+    छोटी/लोगो/SVG/नक्शा/बेमेल तस्वीरें अस्वीकार; डिस्क cache data/img_cache/v2। कुछ न मिले → थीम का विषय-चिह्न।
+    s['pic_source'] = 'cache' | 'net' | 'emblem'; s['pic_info'][view] = {src, entity, name, page}।"""
     try:
-        subj = slide_subject(s)
-        hi = s.get("question") or s.get("heading") or s.get("hi") or ""
-        ck = hashlib.md5((subj or hi or "?").strip().lower().encode()).hexdigest()[:16]
-        cp = os.path.join(IMG_CACHE, ck + ".jpg")
-        if os.path.exists(cp) and os.path.getsize(cp) > 1000:
-            shutil.copy(cp, out); s["pic_source"] = "cache"; return out
-        got = None
-        if subj:
-            got = get_image(subj + ", single subject isolated on plain dark navy blue background, centered", out,
-                            wq=subj, hi=hi, blank=False)
-        elif hi:
-            got = _hiwiki_image(hi, out)
-        if got and os.path.exists(got):
-            try:
-                os.makedirs(IMG_CACHE, exist_ok=True); shutil.copy(got, cp)
-            except Exception: pass
-            s["pic_source"] = "net"; return got
+        import imgfind
+        v = view or imgfind.default_view(s)
+        cd = os.path.join(IMG_CACHE, "v2"); os.makedirs(cd, exist_ok=True)
+        info = imgfind.find(s, out, v, cache=cd)
+        if info and os.path.exists(out) and os.path.getsize(out) > 1000:
+            s["pic_source"] = "cache" if info.get("cached") else "net"
+            s.setdefault("pic_info", {})[v] = {k: info.get(k) for k in ("src", "entity", "name", "page")}
+            return out
     except Exception as e:
         print("slide_image err", str(e)[:200])
     import slidethemes
@@ -458,6 +450,17 @@ def slide_image(s, out, theme=None):
         Image.new("RGB", (768, 768), "#1a2e7c").save(out)
     s["pic_source"] = "emblem"
     return out
+
+
+def _same_file(a, b):
+    try: return open(a, "rb").read() == open(b, "rb").read()
+    except Exception: return False
+
+
+def has_answer_view(s):
+    """MCQ जिसका सही उत्तर पता है → उत्तर खुलने पर तस्वीर बदलती है (प्रश्न: विषय → उत्तर: उत्तर की तस्वीर)।"""
+    import imgfind
+    return s.get("kind") in ("mcq", "mcq_q") and bool(imgfind.answer_text(s))
 
 
 # ---------------- SLIDES ----------------
@@ -833,16 +836,29 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
         if s.get("pic_path") and os.path.exists(s["pic_path"]):
             src = s["pic_path"]                             # पहले से दी गई तस्वीर (नमूना वीडियो)
         else:
-            src = slide_image(s, f"{wd}/p{i}.jpg", theme)       # प्रश्न के अनुसार तस्वीर; न मिले तो थीम-चिह्न
+            src = slide_image(s, f"{wd}/p{i}.jpg", theme)       # प्रश्न-दृश्य: विषय की तस्वीर; न मिले तो थीम-चिह्न
         try: academy.ring_pic(src, f"{wd}/r{i}.png", theme)
         except Exception:                                    # टूटी फ़ाइल → थीम-चिह्न (वीडियो कभी न रुके)
             import slidethemes
             academy.ring_pic(slidethemes.emblem(theme, f"{wd}/e{i}.jpg"), f"{wd}/r{i}.png", theme)
+        # उत्तर-दृश्य: सही उत्तर खुलते ही उत्तर की अपनी तस्वीर (जैसे राष्ट्रीय पशु → बाघ); वही तस्वीर हो तो बदलाव नहीं
+        apath = s.get("pic_path_a") if s.get("pic_path_a") and os.path.exists(s.get("pic_path_a")) else None
+        if not apath and not s.get("pic_path") and has_answer_view(s):
+            try:
+                apath = slide_image(s, f"{wd}/pa{i}.jpg", theme, view="a")
+                if s.get("pic_source") == "emblem" or _same_file(apath, src): apath = None
+            except Exception as e: print("answer pic err", str(e)[:120]); apath = None
+        if apath:
+            try: academy.ring_pic(apath, f"{wd}/ra{i}.png", theme)
+            except Exception: pass
     need = [i for i, s in enumerate(slides, 1) if not (s.get("reuse_pic") and i > 1)]
     if progress: progress(f"🖼 {len(need)} तस्वीरें बन रही हैं…")
     _pool(pic, need, IMG_WORKERS, progress, "🖼 तस्वीर", 25)
     for i, s in enumerate(slides, 1):
-        if s.get("reuse_pic") and i > 1: shutil.copy(f"{wd}/r{i-1}.png", f"{wd}/r{i}.png")
+        if s.get("reuse_pic") and i > 1:
+            for a, b in ((f"r{i-1}.png", f"r{i}.png"), (f"r{i-1}_kb.jpg", f"r{i}_kb.jpg")):
+                if os.path.exists(f"{wd}/{a}"): shutil.copy(f"{wd}/{a}", f"{wd}/{b}")
+    mask = academy.kb_mask(theme, wd) if academy.PIC_ANIM else None
 
     if progress: progress("🎨 स्लाइडें बना रहा हूँ…")
     cjobs, t0 = [], 0.0
@@ -850,18 +866,29 @@ def _academy_video(script, wd, voice, rate, progress, rawfh):
     for i, (s, st) in enumerate(zip(slides, steps), 1):
         prev = None
         if st: script["slide_starts"][i - 1] = round(t0, 2)
+        durs = [academy.frames_dur(duration(f"{wd}/a{i}_{j}.mp3") + pad + 0.1) for j, (_, _, pad) in enumerate(st)]
+        ra = f"{wd}/ra{i}.png"
+        views = ["a" if (rv.get("ans") and os.path.exists(ra)) else "q" for rv, _, _ in st]
+        vstart = {}
         for j, (rv, say, pad) in enumerate(st):
             aj = f"{wd}/a{i}_{j}.mp3"
-            dur = academy.frames_dur(duration(aj) + pad + 0.1)
+            dur = durs[j]
             cur = academy.render(s, chap, f"{wd}/s{i}_{j}.png", rv)
             dl = academy.delta(prev, cur, f"{wd}/d{i}_{j}.png") if prev else None
-            cjobs.append((prev or cur, dl, f"{wd}/r{i}.png", aj, f"{wd}/c{i}_{j}.mp4", t0, dur, j == 0, j == len(st) - 1))
+            v = views[j]
+            rp = ra if v == "a" else f"{wd}/r{i}.png"
+            j0 = vstart.setdefault(v, j)                         # इस दृश्य (प्रश्न/उत्तर) का पहला कदम
+            ts = sum(durs[j0:j]); T = sum(d for d, vv in zip(durs[j0:], views[j0:]) if vv == v)
+            kb = {"src": rp[:-4] + "_kb.jpg", "mask": mask, "ts": ts, "T": T, "idx": 2 * i + (v == "a"),
+                  "fade": j == j0} if mask else None
+            cjobs.append((prev or cur, dl, rp, aj, f"{wd}/c{i}_{j}.mp4", t0, dur, j == 0, j == len(st) - 1, kb))
             _append_pcm(aj, dur, rawfh)
             t0 += dur
             prev = cur
     academy.ticker_assets(wd)                                  # साझा फ़ाइलें पहले, ताकि threads में टकराव न हो
     if progress: progress(f"🎬 {len(cjobs)} क्लिप बन रही हैं ({academy.OW}x{academy.OH}, लगभग {t0 / 60:.0f} मिनट)…")
-    _pool(lambda c: academy.seg_clip(c[0], c[1], c[2], c[3], c[4], c[5], wd, c[6], first=c[7], last=c[8], with_audio=False),
+    _pool(lambda c: academy.seg_clip(c[0], c[1], c[2], c[3], c[4], c[5], wd, c[6], first=c[7], last=c[8], with_audio=False,
+                                     kb=c[9]),
           cjobs, CLIP_WORKERS, progress, "🎬 क्लिप", 200)
     for f in os.listdir(wd):                                  # जगह बचाओ
         if re.match(r"^(a\d+_\d+\.mp3.*|s\d+_\d+\.png|d\d+_\d+\.png)$", f): os.remove(f"{wd}/{f}")

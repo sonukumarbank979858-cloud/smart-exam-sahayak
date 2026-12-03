@@ -669,26 +669,75 @@ def delta(prev, cur, out):
 
 
 
-def ring_pic(src, out, theme=None):
-    """ring थीम: तस्वीर गोल, किनारे धुंधले (घेरे में तैरती)। card थीम: गोल कोनों वाला चौकोर कार्ड।"""
-    t = _st.get(theme) if isinstance(theme, str) or theme is None else theme
-    p = Image.open(src).convert("RGBA")
-    s = min(p.size)
-    p = p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2))
+def _mask(t):
+    """तस्वीर का आकार-मास्क (L): card = गोल कोने, ring = धुंधले किनारों वाला गोला। (q, mask)"""
     if t["layout"] == "card":
-        q = P(CARD[2])
-        p = p.resize((q, q), Image.LANCZOS)
-        m = Image.new("L", (q, q), 0)
+        q = P(CARD[2]); m = Image.new("L", (q, q), 0)
         ImageDraw.Draw(m).rounded_rectangle((0, 0, q - 1, q - 1), P(14), fill=255)
-        p.putalpha(m)
-    else:
-        q = P(PIC)
-        p = p.resize((q, q), Image.LANCZOS)
-        m = Image.new("L", (q, q), 0)
-        ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
-        p.putalpha(m.filter(ImageFilter.GaussianBlur(P(14))))
+        return q, m
+    q = P(PIC); m = Image.new("L", (q, q), 0)
+    ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
+    return q, m.filter(ImageFilter.GaussianBlur(P(14)))
+
+
+def _square(src):
+    p = Image.open(src).convert("RGB")
+    s = min(p.size)
+    return p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2))
+
+
+def ring_pic(src, out, theme=None):
+    """ring थीम: तस्वीर गोल, किनारे धुंधले (घेरे में तैरती)। card थीम: गोल कोनों वाला चौकोर कार्ड।
+    साथ में Ken Burns के लिए out[:-4]+'_kb.jpg' (2x बड़ी वर्ग तस्वीर) भी बनती है (PIC_ANIM=0 पर नहीं)।"""
+    t = _st.get(theme) if isinstance(theme, str) or theme is None else theme
+    q, m = _mask(t)
+    sq = _square(src)
+    p = sq.resize((q, q), Image.LANCZOS).convert("RGBA")
+    p.putalpha(m)
     p.save(out)
+    if PIC_ANIM:
+        try: sq.resize((2 * q, 2 * q), Image.LANCZOS).save(out[:-4] + "_kb.jpg", quality=93)
+        except Exception as e: print("kb src err", e)
     return out
+
+
+# ---- दाएँ तस्वीर का धीमा Ken Burns (ज़ूम/पैन) — सिर्फ़ तस्वीर के अंदर, पाठ कभी नहीं हिलता ----
+PIC_ANIM = os.environ.get("PIC_ANIM", "1") != "0"
+KB_ZOOM = float(os.environ.get("KB_ZOOM", "0.12"))     # कुल ज़ूम (12%) एक दृश्य में
+KB_FADE = 0.5
+
+
+def kb_mask(theme, wd):
+    t = _st.get(theme) if isinstance(theme, str) or theme is None else theme
+    pth = os.path.join(wd, f"kbmask_{t['key']}_{RES}.png")
+    if not os.path.exists(pth): _mask(t)[1].save(pth)
+    return pth
+
+
+def kb_expr(ts, T, idx, A=None, fps=None):
+    """zoompan के z/x/y (हर फ़्रेम): p = दृश्य में प्रगति 0→1 (कई कदम-क्लिप में लगातार: ts = दृश्य में पहले बीता समय)।
+    idx से 4 चालें: बीच में ज़ूम-इन, ज़ूम-आउट, बाएँ→दाएँ पैन, ऊपर की ओर ज़ूम-इन।"""
+    A = KB_ZOOM if A is None else A
+    fps = fps or FPS
+    T = max(0.5, float(T))
+    pr = f"min(1,max(0,({ts:.3f}+on/{fps})/{T:.3f}))"
+    e = f"({pr}*{pr}*(3-2*{pr}))"                       # smoothstep: धीरे शुरू, धीरे रुके
+    m = idx % 4
+    if m == 0: z, x, y = f"1+{A}*{e}", "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
+    elif m == 1: z, x, y = f"1+{A}*(1-{e})", "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
+    elif m == 2: z, x, y = f"{1 + A:.3f}", f"(iw-iw/zoom)*{e}", "(ih-ih/zoom)/2"
+    else: z, x, y = f"1+{A}*{e}", "(iw-iw/zoom)/2", "(ih-ih/zoom)*0.3"
+    return z, x, y
+
+
+def kb_filter(src_idx, mask_idx, q, ts, T, idx, fade, out="p", fps=None):
+    """[src] (2q वर्ग) → zoompan → q×q, मास्क से आकार, चाहें तो धीरे उभरना (fade)। RGBA लेबल [out]।"""
+    fps = fps or FPS
+    z, x, y = kb_expr(ts, T, idx, fps=fps)
+    f = (f"[{src_idx}:v]zoompan=z='{z}':x='{x}':y='{y}':d=1:s={q}x{q}:fps={fps},format=rgb24[kz];"
+         f"[{mask_idx}:v]format=gray,scale={q}:{q}[km];[kz][km]alphamerge,format=rgba")
+    if fade: f += f",fade=t=in:st=0:d={KB_FADE}:alpha=1"
+    return f + f"[{out}]"
 
 
 _strip = {}
@@ -744,9 +793,11 @@ def compose_frame(base, pic_png, theme, out, wd=None):
     return out
 
 
-def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False, with_audio=True):
+def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False, with_audio=True, kb=None):
     """एक कदम: पिछली अवस्था + नया हिस्सा (धीरे उभरकर, थोड़ा नीचे से ऊपर) + तस्वीर + चलती पट्टी + आवाज़।
-    with_audio=False: सिर्फ़ वीडियो (लंबे वीडियो में आवाज़ अंत में एक साथ जुड़ती है, ताकि sync न बिगड़े)।"""
+    with_audio=False: सिर्फ़ वीडियो (लंबे वीडियो में आवाज़ अंत में एक साथ जुड़ती है, ताकि sync न बिगड़े)।
+    kb = {'src': 2x वर्ग jpg, 'mask': png, 'ts': दृश्य में बीता समय, 'T': दृश्य की लंबाई, 'idx': चाल, 'fade': bool}
+    → तस्वीर के अंदर Ken Burns (धीमा ज़ूम/पैन) + दृश्य की शुरुआत में धीरे उभरना; न हो तो पहले जैसी स्थिर तस्वीर।"""
     sp, bp, L = ticker_assets(wd)
     x_, y_, _s, floaty = pic_pos(_st.get(_WD_THEME.get(wd)))
     px, py = P(x_), P(y_)
@@ -762,7 +813,15 @@ def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False
         fc += (f"[5:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[d];"
                f"{cur}[d]overlay=x={x}:y='{y}+max(0,{14 * S:.1f}-{35 * S:.1f}*t)':eval=frame[s0];")
         cur = "[s0]"
-    fc += f"[1:v]format=rgba{',fade=t=in:st=0:d=0.5:alpha=1' if first else ''}[p];"
+    if kb and PIC_ANIM and os.path.exists(kb.get("src", "")) and os.path.exists(kb.get("mask", "")):
+        i1 = ins.index(pic_png)                       # तस्वीर-इनपुट: स्थिर PNG की जगह 2x वर्ग फ़ोटो, 25 fps पर
+        ins[i1 - 5:i1 + 1] = ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.2f}", "-i", kb["src"]]
+        mi = 5 + (1 if dl else 0)
+        ins += ["-loop", "1", "-t", f"{dur:.2f}", "-i", kb["mask"]]
+        q = P(pic_pos(_st.get(_WD_THEME.get(wd)))[2])
+        fc += kb_filter(1, mi, q, kb.get("ts", 0), kb.get("T", dur), kb.get("idx", 0), kb.get("fade", first)) + ";"
+    else:
+        fc += f"[1:v]format=rgba{',fade=t=in:st=0:d=0.5:alpha=1' if first else ''}[p];"
     fc += f"{cur}[p]overlay=x={px}:y='{py}+{amp * S:.1f}*sin(2*PI*({t0:.2f}+t)/4)':eval=frame:shortest=1[a];"
     fc += f"[a][2:v]overlay=x='{tx}-mod(({t0:.2f}+t)*{sp_:.1f},{L})':y={by}[b];"
     fades = ",fade=t=in:st=0:d=0.3" if first else ""
@@ -770,8 +829,9 @@ def seg_clip(base, dl, pic_png, audio, out, t0, wd, dur, first=False, last=False
     fc += f"[b][3:v]overlay=0:{by},format=yuv420p{fades}[v]"
     aud = (["-map", "4:a", "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "1", "-af", "apad"]
            if with_audio else ["-an"])
+    tune = [] if "zoompan" in fc else ["-tune", "stillimage"]     # चलती तस्वीर पर stillimage-tune नहीं
     run(["ffmpeg", "-y", *ins, "-filter_complex", fc, "-map", "[v]", "-c:v", "libx264",
-         "-preset", "veryfast", "-tune", "stillimage", "-crf", CRF, "-r", str(FPS), *aud,
+         "-preset", "veryfast", *tune, "-crf", CRF, "-r", str(FPS), *aud,
          "-t", f"{dur:.3f}", out])
     return out
 

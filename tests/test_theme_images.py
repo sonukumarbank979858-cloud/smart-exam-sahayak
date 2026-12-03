@@ -19,6 +19,17 @@ def png_bytes(color=MAG, size=(900, 700)):
     b = io.BytesIO(); Image.new("RGB", size, color).save(b, "PNG"); return b.getvalue()
 
 
+def photo_bytes(color=MAG, size=(900, 700), seed=1):
+    """असली फ़ोटो जैसी (बहुत रंग, शोर) — imgfind 'ग्राफ़िक/लोगो' समझकर न छोड़े।"""
+    import random
+    rnd = random.Random(seed)
+    im = Image.new("RGB", size, color); px = im.load()
+    for y in range(0, size[1], 2):
+        for x in range(0, size[0], 2):
+            px[x, y] = tuple(max(0, min(255, c + rnd.randint(-40, 40))) for c in color)
+    b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
+
+
 class Resp:
     def __init__(self, content=b"", js=None, ctype="image/png", ok=True):
         self.content, self._js, self.ok = content, js, ok
@@ -41,7 +52,7 @@ class Net:
             return Resp(ok=False)
         if "wikipedia.org/w/api.php" in url and self.mode == "wiki":
             return Resp(js={"query": {"pages": {"1": {"index": 1, "title": "Taj Mahal", "thumbnail": {"source": "https://upload.example/taj.jpg"}}}}})
-        if "upload.example" in url: return Resp(png_bytes())
+        if "upload.example" in url: return Resp(photo_bytes())
         if self.mode == "junk": return Resp(b"garbage", js={})
         return Resp(js={})
     def post(self, url, **kw):
@@ -156,8 +167,8 @@ class WikiFallback(NetCase):
         out = media.slide_image(s, f"{self.wd}/w.jpg", "itihas")
         self.assertEqual(s["pic_source"], "net")
         self.assertTrue(any("wikipedia.org" in u for u, _ in self.net.calls))
-        im = Image.open(out); self.assertEqual(im.size, (768, 768))
-        self.assertGreater(im.convert("RGB").getpixel((384, 384))[0], 200)
+        im = Image.open(out); self.assertEqual(im.size, (700, 700))                 # 900x700 → 700 वर्ग (कभी upscale नहीं)
+        self.assertGreater(im.convert("RGB").resize((1, 1)).getpixel((0, 0))[0], 200)
 
     def test_hindi_wikipedia_title_must_match(self):
         js = {"query": {"pages": {"1": {"index": 1, "title": "फल", "thumbnail": {"source": "https://upload.example/x.jpg"}}}}}

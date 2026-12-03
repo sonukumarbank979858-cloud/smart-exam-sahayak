@@ -2,7 +2,7 @@
 वही अकादमी-स्लाइड वीडियो बनता है, फिर खड़े फ़्रेम (1080x1920) में: ऊपर शीर्षक पट्टी, बीच में स्लाइड, नीचे सब्सक्राइब पट्टी।"""
 import json, os, re
 from PIL import Image, ImageDraw
-import media, thumb
+import media, thumb, academy
 
 SW, SH = 1080, 1920
 
@@ -180,6 +180,27 @@ def card(subject, n, total, q, opts, ans, out, th=None, show=4, only=None, pic=N
     img.save(out); return out
 
 
+# ---- Ken Burns (ऊपर-दाएँ तस्वीर के अंदर) ----
+PIC_ANIM = os.environ.get("PIC_ANIM", "1") != "0"
+KB_T = float(os.environ.get("KB_SHORT_T", "12"))      # Shorts: इतने सेकंड में पूरा ज़ूम (फिर ठहर जाता है)
+
+
+def kb_src(src, out):
+    """तस्वीर → 2x बड़ी वर्ग (कार्ड के भीतर की फ़ोटो जितनी x2) ताकि ज़ूम में धुंधलापन न आए।"""
+    q = PIC_BOX[2] - 16
+    p = Image.open(src).convert("RGB"); s = min(p.size)
+    p.crop(((p.width - s) // 2, (p.height - s) // 2, (p.width + s) // 2, (p.height + s) // 2)).resize((2 * q, 2 * q), Image.LANCZOS).save(out, quality=93)
+    return out
+
+
+def kb_mask(wd):
+    q = PIC_BOX[2] - 16
+    pth = f"{wd}/kbmask_short.png"
+    if not os.path.exists(pth):
+        m = Image.new("L", (q, q), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, q - 1, q - 1), 28, fill=255); m.save(pth)
+    return pth
+
+
 def make(ai, topic, progress=None, voice="arjun"):
     import tempfile
     d = quiz_script(ai, topic)
@@ -189,39 +210,60 @@ def make(ai, topic, progress=None, voice="arjun"):
     segs = []; th = pick_theme(topic, subject)
     # हर प्रश्न की तस्वीर पहले ही (साथ-साथ); कुछ न मिले तो थीम-चिह्न — Short कभी न रुके
     pics = [f"{wd}/q{n}.jpg" for n in range(1, len(qs) + 1)]
+    apics = [None] * len(qs)
     def _pic(k):
         m = qs[k]
-        return media.slide_image({"kind": "mcq", "question": m.get("question", ""), "image_prompt": m.get("image_prompt", "")},
-                                 pics[k], th.get("key"))
+        s = {"kind": "mcq", "question": m.get("question", ""), "image_prompt": m.get("image_prompt", ""),
+             "options": m.get("options", []), "answer_letter": "ABCD"[int(m.get("answer_index", 0)) % 4]}
+        media.slide_image(s, pics[k], th.get("key"))                           # प्रश्न: विषय की तस्वीर (उत्तर न खुले)
+        try:                                                                     # उत्तर: सही उत्तर की तस्वीर
+            a = media.slide_image(s, f"{wd}/qa{k + 1}.jpg", th.get("key"), view="a")
+            if s.get("pic_source") != "emblem" and not media._same_file(a, pics[k]): apics[k] = a
+        except Exception as e: print("shorts answer pic err", e)
     if progress: progress(f"🖼 {len(qs)} तस्वीरें (हर प्रश्न की) ढूँढ रहा हूँ…")
     try: media._pool(_pic, list(range(len(qs))), media.IMG_WORKERS)
     except Exception as e: print("shorts pics err", e)
-    def seg(png, mp3, out, over=None, pad=0.15):
-        """png स्थिर; over दिया हो तो वह विकल्प दाएँ से फिसलकर आए (0.3 s), आवाज़ के साथ।"""
+    mask = kb_mask(wd) if PIC_ANIM else None
+    def seg(png, mp3, out, over=None, pad=0.15, kb=None):
+        """png स्थिर; over दिया हो तो वह विकल्प दाएँ से फिसलकर आए (0.3 s), आवाज़ के साथ।
+        kb = {'src','ts','idx'}: ऊपर-दाएँ तस्वीर के अंदर धीमा Ken Burns (पाठ स्थिर)।"""
         cmd = ["ffmpeg", "-y", "-loop", "1", "-i", png]
         if over: cmd += ["-loop", "1", "-i", over]
         cmd += ["-i", mp3]
         ai = 2 if over else 1
-        fc = (f"[0:v][1:v]overlay=x='if(lt(t,0.3),W*(1-t/0.3),0)':y=0,format=yuv420p[v]" if over else "[0:v]format=yuv420p[v]")
+        fc, base = "", "[0:v]"
+        if kb and mask and os.path.exists(kb.get("src", "")):
+            cmd += ["-loop", "1", "-framerate", "25", "-i", kb["src"], "-loop", "1", "-i", mask]
+            x, y, s_ = PIC_BOX
+            fc += academy.kb_filter(ai + 1, ai + 2, s_ - 16, kb.get("ts", 0), KB_T, kb.get("idx", 0), False, out="kp", fps=25)
+            fc += f";[0:v][kp]overlay={x + 8}:{y + 8}[b0];"
+            base = "[b0]"
+        fc += (f"{base}[1:v]overlay=x='if(lt(t,0.3),W*(1-t/0.3),0)':y=0,format=yuv420p[v]" if over else f"{base}format=yuv420p[v]")
         tr = "silenceremove=start_periods=1:start_threshold=-45dB"   # TTS के आगे-पीछे की चुप्पी हटाओ
         fc += f";[{ai}:a]{tr},areverse,{tr},areverse,apad=pad_dur={pad}[a]"
         media.run(cmd + ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-shortest", "-r", "25", "-c:v", "libx264",
                          "-preset", "veryfast", "-c:a", "aac", "-ar", "44100", "-ac", "2", out])
         segs.append(out)
+        return out
     for n, m in enumerate(qs, 1):
         a = int(m.get("answer_index", 0)) % 4; o = [str(x) for x in m["options"]]
         if progress: progress(f"🎬 सवाल {n}/{len(qs)} बन रहा है…")
         P = lambda tag: f"{wd}/{tag}{n}"
         def say(tag, text): return media.tts(text, P(tag) + ".mp3", voice) or P(tag) + ".mp3"
-        pic = pics[n - 1]
+        pic = pics[n - 1]; apic = apics[n - 1] or pic
+        kq = {"src": kb_src(pic, P("kq") + ".jpg"), "ts": 0.0, "idx": 2 * n} if mask else None
+        def nxt(outp):
+            if kq: kq["ts"] += media.duration(outp)                    # अगला टुकड़ा वहीं से ज़ूम जारी रखे
         card(subject, n, len(qs), m["question"], o, None, P("s0") + ".png", th, show=0, pic=pic)
-        seg(P("s0") + ".png", say("v0", f"सवाल {n}. {m['question']}"), P("g0") + ".mp4", pad=0.2)
+        nxt(seg(P("s0") + ".png", say("v0", f"सवाल {n}. {m['question']}"), P("g0") + ".mp4", pad=0.2, kb=kq))
         for i in range(4):
             card(subject, n, len(qs), m["question"], o, None, P(f"s{i}") + ".png", th, show=i, pic=pic)
             card(subject, n, len(qs), m["question"], o, None, P(f"o{i}") + ".png", th, only=i)
-            seg(P(f"s{i}") + ".png", say(f"v{i+1}", f"ऑप्शन {LETTERS[i]}, {o[i]}"), P(f"g{i+1}") + ".mp4", over=P(f"o{i}") + ".png")
-        card(subject, n, len(qs), m["question"], o, a, P("ans") + ".png", th, pic=pic)
-        seg(P("ans") + ".png", say("va", f"सही उत्तर है ऑप्शन {LETTERS[a]}, {o[a]}."), P("ga") + ".mp4", pad=0.6)
+            nxt(seg(P(f"s{i}") + ".png", say(f"v{i+1}", f"ऑप्शन {LETTERS[i]}, {o[i]}"), P(f"g{i+1}") + ".mp4",
+                    over=P(f"o{i}") + ".png", kb=kq))
+        card(subject, n, len(qs), m["question"], o, a, P("ans") + ".png", th, pic=apic)       # उत्तर: उत्तर की तस्वीर
+        ka = {"src": kb_src(apic, P("ka") + ".jpg"), "ts": 0.0, "idx": 2 * n + 1} if mask else None
+        seg(P("ans") + ".png", say("va", f"सही उत्तर है ऑप्शन {LETTERS[a]}, {o[a]}."), P("ga") + ".mp4", pad=0.6, kb=ka)
     open(f"{wd}/list.txt", "w").write("".join(f"file '{s}'\n" for s in segs))
     out = f"{wd}/short.mp4"
     media.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", f"{wd}/list.txt", "-c", "copy", "-movflags", "+faststart", out])

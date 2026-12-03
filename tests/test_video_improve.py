@@ -86,12 +86,13 @@ class Pipeline(unittest.TestCase):
     def test_academy_video_records_real_starts(self):
         import media, academy
         if not hasattr(media, "_academy_video"): self.skipTest("media stubbed")
-        sv = {k: getattr(media, k) for k in ("tts", "duration", "get_image", "_append_pcm", "slide_subject")}
+        sv = {k: getattr(media, k) for k in ("tts", "duration", "get_image", "_append_pcm", "slide_subject", "slide_image")}
         sa = {k: getattr(academy, k) for k in ("render", "delta", "seg_clip", "ring_pic", "ticker_assets")}
         try:
             media.tts = lambda text, out, *a, **k: out
             media.duration = lambda p: 2.0                                    # हर आवाज़-टुकड़ा 2 सेकंड
             media.get_image = lambda *a, **k: None; media.slide_subject = lambda s: "x"
+            media.slide_image = lambda s, out, theme=None, view=None: out          # नेटवर्क नहीं
             media._append_pcm = lambda *a, **k: None
             academy.render = lambda s, ch, out, rv=None: out; academy.delta = lambda *a: None
             academy.seg_clip = lambda *a, **k: a[4]; academy.ring_pic = lambda *a: None; academy.ticker_assets = lambda wd: None

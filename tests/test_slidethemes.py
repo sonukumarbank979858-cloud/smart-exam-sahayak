@@ -137,13 +137,14 @@ class Render(unittest.TestCase):
 class Pipeline(unittest.TestCase):
     def test_academy_video_uses_theme_and_keeps_starts(self):
         import media
-        sv = {k: getattr(media, k) for k in ("tts", "duration", "get_image", "_append_pcm", "slide_subject")}
+        sv = {k: getattr(media, k) for k in ("tts", "duration", "get_image", "_append_pcm", "slide_subject", "slide_image")}
         sa = {k: getattr(academy, k) for k in ("render", "delta", "seg_clip", "ring_pic", "ticker_assets")}
         seen = {"render": set(), "ring": set()}
         try:
             media.tts = lambda text, out, *a, **k: out
             media.duration = lambda p: 2.0
             media.get_image = lambda *a, **k: None; media.slide_subject = lambda s: "x"
+            media.slide_image = lambda s, out, theme=None, view=None: out          # नेटवर्क नहीं
             media._append_pcm = lambda *a, **k: None
             academy.render = lambda s, ch, out, rv=None: (seen["render"].add(s.get("_theme")), out)[1]
             academy.delta = lambda *a: None
@@ -168,7 +169,7 @@ class Pipeline(unittest.TestCase):
         import media
         old, old_si = media.tts, media.slide_image
         media.tts = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no tts offline"))   # आवाज़ न बने → चुप ऑडियो
-        media.slide_image = lambda s, out, theme=None: st.emblem(theme, out)                  # नेटवर्क नहीं
+        media.slide_image = lambda s, out, theme=None, view=None: st.emblem(theme, out)                  # नेटवर्क नहीं
         try:
             out, sc = st.make_demo("ganit")
         finally:
