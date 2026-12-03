@@ -7,7 +7,7 @@ import json, os, sys, traceback
 import datetime as dt
 import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts
 
-LONG_TIMES = ["08:00", "11:00", "14:00", "17:00", "20:00"]   # लंबे वीडियो किस समय Public हों (IST)
+LONG_TIMES = ["13:00", "15:00", "17:00", "20:00", "21:00"]   # लंबे वीडियो किस समय Public हों (IST); बैच 06:10 IST पर शुरू
 SHORT_TIME = "19:00"
 
 # BA सेमेस्टर-1 (बिहार के सभी विश्वविद्यालय, 4-वर्षीय CBCS) — सभी MJC-1 (मेजर) पेपर, इकाई 1 से अंत तक।
@@ -54,6 +54,7 @@ BA1_LEVEL = "बिहार के विश्वविद्यालय (LNM
 def ba1_topics(st, k):
     """आज के लिए BA-1 के अधिकतम k वन-शॉट: हर विषय की अगली इकाई (दिन में एक विषय की एक ही इकाई)।"""
     pos = st.setdefault("ba1", {})
+    st["ba1_prev"] = dict(pos)                                  # redo के लिए पिछली स्थिति
     out = []
     for subj, paper, units in BA1:
         u = pos.get(subj, 0)
@@ -76,8 +77,11 @@ def plan():
         return
     if os.environ.get("REDO_LAST", "no").lower() in ("yes", "1", "true", "haan", "हाँ"):
         st["i"] = max(0, st["i"] - need)                      # पिछली दौड़ के वही 6 टॉपिक दोबारा
+        prev = st.get("ba1_prev")
+        st["ba1"] = dict(prev) if prev is not None else {s: max(0, u - 1) for s, u in st.get("ba1", {}).items()}
     if st["i"] + need > len(st["topics"]):                     # टॉपिक कम: नए खुद चुनो
         try:
+            if not hasattr(autopilot, "new_topics"): raise RuntimeError("autopilot.new_topics नहीं है — पुराने टॉपिक दोहराएँगे")
             new = autopilot.new_topics(agent.simple, agent.web_search, done=st["topics"], k=max(10, need))
             if new: st["topics"] += new
         except Exception: traceback.print_exc()

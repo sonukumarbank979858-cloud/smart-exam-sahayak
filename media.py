@@ -671,6 +671,7 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
                           "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। इस वीडियो में हम ये भाग पढ़ेंगे।",
              "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}
     parts, done = {k: [] for k in keys}, {k: [] for k in keys}
+    t0 = time.time()
     for k in keys:
         if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
         parts[k] = _gen_part(ai, k, sizes[k], topic, level, done[k], progress)
@@ -681,7 +682,8 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     # लंबाई कम पड़े तो और सामग्री — बारी-बारी हिंदी अर्थ और MCQ (जो भाग चुने गए हों)
     extra = [k for k in ("terms", "mcq") if k in keys] or keys
     rounds, fails = 0, 0
-    while target_min and est() < target_min * 60 and rounds < 40 and fails < 6:
+    budget = float(os.environ.get("ONESHOT_GEN_MIN", "150")) * 60     # लिखने का समय-सीमा: बाकी समय render+upload को
+    while target_min and est() < target_min * 60 and rounds < 40 and fails < 6 and time.time() - t0 < budget:
         k = extra[rounds % len(extra)]; rounds += 1
         if progress: progress(f"⏱️ अभी लगभग {est() / 60:.0f} मिनट — {target_min} मिनट के लिए और {PART_TITLES[k]} जोड़ रहा हूँ…")
         more = _gen_part(ai, k, BATCH[k], topic, level, done[k])

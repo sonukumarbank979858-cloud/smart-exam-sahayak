@@ -19,6 +19,16 @@ GTOKEN = _key("GATEWAY_TOKEN")
 GEMINI = _key("GEMINI_API_KEY")
 OPENROUTER = _key("OPENROUTER_API_KEY")
 GROQ = _key("GROQ_API_KEY")
+CEREBRAS = _key("CEREBRAS_API_KEY")
+# सीधे (gateway के बिना) चलने वाले मॉडल — हर मॉडल की अपनी रोज़ की सीमा, इसलिए कई रखे हैं
+GROQ_MODELS = os.environ.get("GROQ_MODELS", "openai/gpt-oss-120b,moonshotai/kimi-k2-instruct-0905,meta-llama/llama-4-maverick-17b-128e-instruct,"
+                             "llama-3.3-70b-versatile,qwen/qwen3-32b,openai/gpt-oss-20b").split(",")
+CEREBRAS_MODELS = os.environ.get("CEREBRAS_MODELS", "gpt-oss-120b,qwen-3-235b-a22b-instruct-2507,llama-3.3-70b,qwen-3-32b").split(",")
+GEMINI_MODELS = os.environ.get("GEMINI_MODELS", "gemini-3.8-flash,gemini-flash-latest,gemini-2.5-flash,gemini-flash-lite-latest,"
+                               "gemini-2.5-flash-lite,gemini-2.0-flash").split(",")
+OPENROUTER_MODELS = os.environ.get("OPENROUTER_MODELS", "openrouter/free,deepseek/deepseek-chat-v3.1:free,"
+                                   "meta-llama/llama-3.3-70b-instruct:free,qwen/qwen3-235b-a22b:free").split(",")
+GROQ_VISION = ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
 DATA = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA, exist_ok=True)
 MEM = os.path.join(DATA, "memory.json")
@@ -90,54 +100,113 @@ def _gateway(model, messages, max_tokens=4000):
     return out
 
 
-def _openai(url, key, model, messages):
+def _openai(url, key, model, messages, max_tokens=8000):
     r = requests.post(url, headers={"Authorization": f"Bearer {key}"}, timeout=240,
-                      json={"model": model, "messages": messages}).json()
-    return r["choices"][0]["message"]["content"].strip()
+                      json={"model": model, "messages": messages, "max_tokens": max_tokens})
+    try: j = r.json()
+    except Exception: raise RuntimeError(f"{r.status_code} {r.text[:150]}")
+    if "choices" not in j:
+        raise RuntimeError(f"{r.status_code} {str(j.get('error', j))[:200]}")
+    out = (j["choices"][0]["message"].get("content") or "").strip()
+    if not out: raise RuntimeError("खाली जवाब")
+    return out
+
+
+def _gemini_parts(messages):
+    parts = []
+    for m in messages:
+        c = m["content"]
+        if isinstance(c, str): parts.append({"text": c}); continue
+        for p in c:
+            if p.get("type") == "text": parts.append({"text": p["text"]})
+            elif p.get("type") == "image_url":
+                u = p["image_url"]["url"] if isinstance(p["image_url"], dict) else p["image_url"]
+                mm = re.match(r"data:(.*?);base64,(.*)", u, re.S)
+                if mm: parts.append({"inline_data": {"mime_type": mm.group(1), "data": mm.group(2)}})
+    return parts
+
+
+def _gemini1(mdl, messages):
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent",
+                      params={"key": GEMINI}, json={"contents": [{"parts": _gemini_parts(messages)}]}, timeout=240)
+    j = r.json()
+    try: return j["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception: raise RuntimeError(f"{r.status_code} {str(j.get('error', j))[:200]}")
 
 
 def _gemini(messages):
-    text = "\n\n".join(m["content"] if isinstance(m["content"], str) else "" for m in messages)
-    for mdl in ("gemini-3.8-flash", "gemini-flash-latest"):
-        try:
-            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent",
-                              params={"key": GEMINI}, json={"contents": [{"parts": [{"text": text}]}]}, timeout=240).json()
-            return r["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception:
-            continue
+    for mdl in GEMINI_MODELS:
+        try: return _gemini1(mdl, messages)
+        except Exception: continue
     raise RuntimeError("gemini failed")
 
 
+# जिस मॉडल की रोज़ की सीमा ख़त्म / key ग़लत — उसे इस process में दोबारा मत आज़माओ (घंटों की बर्बादी रुकती है)
+_DEAD = {}
+_DAY = ("daily", "per day", "perday", "tpd", "rpd", "allocation")
+_LONG = ("insufficient", "credit", "invalid api key", "invalid_api_key",
+         "unauthorized", "401", "403", "404", "not found", "not supported", "decommission", "does not exist", "no endpoints", "billing")
+_SHORT = ("429", "rate limit", "overload", "503", "502", "queue", "timeout", "timed out", "unavailable")
+
+
+def _mark(m, e):
+    t = str(e).lower()
+    if any(x in t for x in _DAY): _DEAD[m] = time.time() + 6 * 3600          # रोज़ की सीमा ख़त्म
+    elif any(x in t for x in _SHORT) or "quota" in t: _DEAD[m] = time.time() + 120   # प्रति-मिनट सीमा: थोड़ा रुको
+    elif any(x in t for x in _LONG): _DEAD[m] = time.time() + 6 * 3600
+
+
+def _alive(m):
+    return _DEAD.get(m, 0) < time.time()
+
+
+def _direct(vision=False):
+    """(नाम, function) — gateway के बिना सीधे providers।"""
+    out = []
+    if vision:
+        if GROQ: out += [(f"groq:{m}", lambda msgs, mt, m=m: _openai("https://api.groq.com/openai/v1/chat/completions", GROQ, m, msgs, mt)) for m in GROQ_VISION]
+        if GEMINI: out += [(f"gemini:{m}", lambda msgs, mt, m=m: _gemini1(m, msgs)) for m in GEMINI_MODELS]
+        return out
+    if CEREBRAS: out += [(f"cerebras:{m}", lambda msgs, mt, m=m: _openai("https://api.cerebras.ai/v1/chat/completions", CEREBRAS, m, msgs, mt)) for m in CEREBRAS_MODELS]
+    if GEMINI: out += [(f"gemini:{m}", lambda msgs, mt, m=m: _gemini1(m, msgs)) for m in GEMINI_MODELS]
+    if GROQ: out += [(f"groq:{m}", lambda msgs, mt, m=m: _openai("https://api.groq.com/openai/v1/chat/completions", GROQ, m, msgs, mt)) for m in GROQ_MODELS]
+    if OPENROUTER: out += [(f"openrouter:{m}", lambda msgs, mt, m=m: _openai("https://openrouter.ai/api/v1/chat/completions", OPENROUTER, m, msgs, mt)) for m in OPENROUTER_MODELS]
+    return out
+
+
 def chat(messages, prefer="auto", vision=False, max_tokens=4000, check=None):
-    """Call models in order until one answers. Returns (text, model_used)."""
+    """Call models in order until one answers. Returns (text, model_used).
+    पहले चुना हुआ मॉडल (prefer), फिर सीधे providers (Cerebras, Gemini, Groq, OpenRouter — कई मॉडल),
+    फिर Vyom Gateway के मॉडल। सीमा ख़त्म वाले मॉडल अपने-आप छूट जाते हैं।"""
     models = all_models()
-    chain = []
+    gw = []
     if vision:
-        chain += VISION
+        gw += VISION
     elif prefer != "auto" and prefer in models:
-        chain.append(models[prefer])
-    chain += [v for v in MODELS.values() if v not in chain]
+        gw.append(models[prefer])
+    first = list(gw)
+    gw += [v for v in MODELS.values() if v not in gw and not vision]
+    chain = []
+    if GTOKEN: chain += [(m, lambda msgs, mt, m=m: _gateway(m, msgs, mt)) for m in first]
+    chain += _direct(vision)
+    if GTOKEN: chain += [(m, lambda msgs, mt, m=m: _gateway(m, msgs, mt)) for m in gw if m not in first]
     errs = []
-    if GTOKEN:
-        for m in chain:
+    for _round in range(2):                       # सब थोड़ी देर को रुके हों (429) तो एक बार इंतज़ार करके फिर
+        for name, fn in chain:
+            key = ("v:" if vision else "") + name
+            if not _alive(key): continue
             try:
-                out = _gateway(m, messages, max_tokens)
+                out = fn(messages, max_tokens)
                 if check: out = check(out)
-                return out, m
+                return out, name
             except Exception as e:
-                errs.append(f"{m}: {e}"); print("fallback", m, e)
+                errs.append(f"{name}: {e}"); print("fallback", name, str(e)[:160]); _mark(key, e)
+        soon = [t for t in _DEAD.values() if 0 < t - time.time() < 300]
+        if not soon: break
+        time.sleep(max(5, min(soon) - time.time() + 1))
     if vision:
-        raise RuntimeError("फोटो समझने वाले मॉडल नहीं चले: " + " | ".join(errs)[:300])
-    for name, fn in (("gemini", lambda: _gemini(messages) if GEMINI else None),
-                     ("groq", lambda: _openai("https://api.groq.com/openai/v1/chat/completions", GROQ, "openai/gpt-oss-120b", messages) if GROQ else None),
-                     ("openrouter", lambda: _openai("https://openrouter.ai/api/v1/chat/completions", OPENROUTER, "openrouter/free", messages) if OPENROUTER else None)):
-        try:
-            out = fn()
-            if out and check: out = check(out)
-            if out: return out, name
-        except Exception as e:
-            errs.append(f"{name}: {e}")
-    raise RuntimeError("सभी AI मॉडल विफल: " + " | ".join(errs)[:400])
+        raise RuntimeError("फोटो समझने वाले मॉडल नहीं चले: " + " | ".join(errs[-6:])[:300])
+    raise RuntimeError("सभी AI मॉडल विफल: " + " | ".join(errs[-6:])[:400])
 
 
 def simple(prompt, as_json=False):
