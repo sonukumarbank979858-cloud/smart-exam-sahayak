@@ -213,7 +213,7 @@ def produce(chat, kind, topic, n=None, auto=False):
     series = next((x.get("series", "") for x in sc.get("slides", []) if x.get("kind") == "intro"), "")
     try:
         badge = __import__("thumb").badge_text(topic, series) or None   # None = AI के बताए विषय से
-        th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge, theme=sc.get("theme"))
+        th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge, theme=sc.get("theme"), series=series)
         with open(th, "rb") as f:
             tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")

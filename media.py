@@ -972,25 +972,66 @@ THUMB_CSS = f"""@page {{ size:{W}px {H}px; margin:0 }} body {{ margin:0; width:{
  color:#fff; font-size:34px; font-weight:800; padding:10px 24px; border-radius:10px }}"""
 
 
-def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None, theme=None):
-    """चैनल जैसी थंबनेल: बाएँ-दाएँ AI तस्वीरें, अध्याय रिबन, बड़ा पीला शीर्षक, English उपशीर्षक, MCQ बॉक्स, परीक्षा पट्टी, 100% सील।"""
+def _wide_bg(prompt, out):
+    """थंबनेल के लिए 16:9 AI पृष्ठभूमि (बीच ख़ाली, अक्षर नहीं): FLUX gateway → pollinations (1280×720)।"""
+    p = prompt + ", wide 16:9 panoramic composition, main subjects on far left and far right, centre kept open and softly lit"
+    if _gw_image(p, out): return out
+    for k in range(POLL_TRIES):
+        try:
+            if k: time.sleep(5)
+            r = requests.get("https://image.pollinations.ai/prompt/" + urllib.parse.quote(p + IMG_STYLE)
+                             + f"?width=1280&height=720&nologo=true&seed={random.randint(1, 99999)}", timeout=IMG_TIMEOUT * 2)
+            if r.ok and r.headers.get("content-type", "").startswith("image") and _valid_img(r.content):
+                open(out, "wb").write(r.content); return out
+        except Exception: pass
+    return None
+
+
+def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None, theme=None, series=""):
+    """प्रीमियम थंबनेल (चैनल के नमूनों जैसा): पूरी चौड़ाई की AI पृष्ठभूमि, सुनहरे रिबन, 3D सुनहरा शीर्षक,
+    ▶ ONE SHOT बटन, किताबें/चेकलिस्ट, पीली परीक्षा-पट्टी। कोई गड़बड़ी हो तो पुराना thumb.make।"""
     import thumb
     info = {}
     try:
-        info = json.loads(ai(f"YouTube thumbnail for Hindi exam-prep video on '{topic}'. Return JSON "
-                             '{"en": short English title (max 32 chars), "left": English image prompt of the main subject, '
-                             '"right": English image prompt of a second related subject (person/object), both on dark blue background, '
-                             '"subject": Hindi name of the school/college subject only, e.g. इतिहास / हिंदी साहित्य / जीव विज्ञान}',
+        info = json.loads(ai(f"YouTube thumbnail for Hindi exam-prep video on '{topic}' (series: '{series}'). Return JSON "
+                             '{"en": short English title (max 28 chars), '
+                             '"scene": English prompt for a cinematic background showing 2 iconic objects/places/people of this topic (one for far left, one for far right), '
+                             '"left": English image prompt of the main subject, "right": English image prompt of a second related subject, '
+                             '"subject": Hindi name of the school/college subject only, e.g. इतिहास / हिंदी साहित्य / जीव विज्ञान, '
+                             '"course": course+subject in English if clear from series/topic e.g. "BA (History)", else "", '
+                             '"points": 4 very short Hindi sub-topics covered (2-3 words each), '
+                             '"books": 3 short book-spine labels (subject in English, subject in Hindi, an exam name)}',
                              as_json=True))
     except Exception: traceback.print_exc()
-    # थंबनेल पर विकिपीडिया की बेमेल फ़ोटो (जैसे चश्मा) नहीं: सिर्फ़ AI तस्वीर; न मिले तो दूसरी तस्वीर दोहराओ
+    m_ = re.search(r"(अध्याय|chapter|ch\.?|unit|इकाई)\s*[-–]?\s*(\d+)", topic + " " + series, re.I)
+    clean = re.sub(r"(अध्याय|chapter|ch\.?|unit|इकाई)\s*[-–]?\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
+    if os.environ.get("THUMB_STYLE", "premium") == "premium":
+        try:
+            import thumbpro
+            bg = _wide_bg((info.get("scene") or info.get("left") or topic) + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thBG.jpg")
+            pics = []
+            if not bg:
+                for nm, k in (("thL", "left"), ("thR", "right")):
+                    p = get_image((info.get(k) or topic) + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/{nm}.jpg", wiki=False)
+                    if p: pics.append(p)
+            unit = ""
+            if m_:
+                unit = (f"Unit – {m_.group(2)}" if re.match(r"unit|इकाई", m_.group(1), re.I) else f"अध्याय – {m_.group(2)}")
+            ser = "Bihar University" if re.search(r"bihar university|बिहार विश्वविद्यालय|BRABU|\bBA\b|बीए|सेमेस्टर|semester", topic + " " + series, re.I) else "Smart Exam Academy"
+            tag = {"story": "पूरी कहानी", "slides": "फटाफट रिवीज़न"}.get(kind, "ONE SHOT क्लास")
+            books = [str(b)[:18] for b in (info.get("books") or []) if b][:3] or [info.get("subject") or "Smart Exam", "MCQ + Notes", "All Exams"]
+            pts = [str(p)[:16] for p in (info.get("points") or []) if p][:4]
+            return thumbpro.make(clean, f"{wd}/thumb.jpg", bg=bg, pics=pics, series=ser, subject=(info.get("course") or "")[:22],
+                                 unit=unit, en=(info.get("en") or "")[:32], tag=tag,
+                                 bottom="SSC, Railway, BPSC एवं सभी परीक्षाओं हेतु", book_labels=books,
+                                 points=pts if not bg else (), badge="")
+        except Exception: traceback.print_exc()
+    # पुराना डिज़ाइन (fallback)
     L = get_image((info.get("left") or topic) + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thL.jpg", wiki=False)
     R = get_image((info.get("right") or "Indian students studying with books") + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thR.jpg", wiki=False)
     if not L and R: shutil.copy(R, f"{wd}/thL.jpg"); L = f"{wd}/thL.jpg"
     if not R and L: shutil.copy(L, f"{wd}/thR.jpg"); R = f"{wd}/thR.jpg"
     pics = [p for p in (L, R) if p]
-    m_ = re.search(r"(अध्याय|chapter|ch\.?)\s*(\d+)", topic, re.I)
-    clean = re.sub(r"(अध्याय|chapter|ch\.?)\s*\d+\s*[:\-–|]?", "", topic, flags=re.I).strip() or topic
     opts = {"story": dict(band="पूरी कहानी हिंदी में", boxes=("STORY", "आसान भाषा|पूरा इतिहास")),
             "slides": dict(band="फटाफट रिवीज़न", boxes=("MCQ", "Important|Questions"))}.get(kind, {})
     badge = thumb.badge_text(topic, info.get("subject", "")) if badge is None else badge
