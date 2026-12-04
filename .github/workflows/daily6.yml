@@ -1,11 +1,27 @@
-name: Daily 6 videos (5 long + 1 Short)
+name: Daily videos (2 long + 1 Short)
 on:
   workflow_dispatch:
     inputs:
       redo:
-        description: "पिछली बार वाले 6 टॉपिक दोबारा बनाओ (yes/no)"
+        description: "पिछली बार वाले टॉपिक दोबारा बनाओ (yes/no)"
         required: false
         default: "no"
+      long_count:
+        description: "कितने लंबे वीडियो (डिफ़ॉल्ट 2)"
+        required: false
+        default: "2"
+      long_times:
+        description: "लंबे वीडियो Public समय IST, कॉमा से (खाली = 17:00,20:00)"
+        required: false
+        default: ""
+      short_time:
+        description: "Short Public समय IST (खाली = 12:30)"
+        required: false
+        default: ""
+      ba1_set:
+        description: 'BA-1 विषयों की अगली इकाई खुद तय करो, JSON जैसे {"इतिहास":0,"हिंदी":1} (0 = इकाई 1; खाली = जैसा है)'
+        required: false
+        default: ""
   schedule:
     - cron: "40 0 * * *"    # रोज़ 06:10 IST (AI की रोज़ की सीमा 05:30 IST पर नई होती है)
 concurrency:
@@ -26,6 +42,10 @@ jobs:
         run: python factory.py plan
         env:
           REDO_LAST: ${{ github.event.inputs.redo || 'no' }}
+          LONG_COUNT: ${{ github.event.inputs.long_count || '2' }}
+          LONG_TIMES: ${{ github.event.inputs.long_times || '' }}
+          SHORT_TIME: ${{ github.event.inputs.short_time || '' }}
+          BA1_SET: ${{ github.event.inputs.ba1_set || '' }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GATEWAY_TOKEN: ${{ secrets.GATEWAY_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -47,7 +67,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
@@ -87,6 +107,8 @@ jobs:
           JOB: ${{ toJSON(matrix.job) }}
           # लिखने की कुल सीमा (मिनट); बाकी ~3.5 घंटे render+upload के लिए, ताकि 355 मिनट की job सीमा से पहले वीडियो अपलोड हो
           ONESHOT_GEN_MIN: "120"
+          # दूसरा लंबा वीडियो 8 मिनट बाद लिखना शुरू करे (दोनों एक साथ AI की मिनट-सीमा न खाएँ)
+          LONG_STAGGER_MIN: "8"
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GATEWAY_TOKEN: ${{ secrets.GATEWAY_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

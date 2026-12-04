@@ -1,14 +1,36 @@
-"""रोज़ के 6 वीडियो (5 लंबे + 1 Short) — हर वीडियो अलग GitHub runner पर, साथ-साथ बनता और YouTube पर अपलोड होता है।
+"""रोज़ के वीडियो (डिफ़ॉल्ट 2 लंबे + 1 Short) — हर वीडियो अलग GitHub runner पर बनता और YouTube पर अपलोड होता है।
+(4 दिसंबर 2026 से 5 की जगह 2 लंबे: मुफ़्त AI की रोज़ की सीमा 5 वन-शॉट नहीं लिख पाती थी)
 workflow: .github/workflows/daily6.yml
-  python factory.py plan      → आज के 6 काम (JSON) GITHUB_OUTPUT में; daily_state.json आगे बढ़ाता है
+  python factory.py plan      → आज के काम (JSON) GITHUB_OUTPUT में; daily_state.json आगे बढ़ाता है
+  env: LONG_COUNT (2), LONG_TIMES ("17:00,20:00"), SHORT_TIME ("12:30"), BA1_SET (JSON {"विषय": अगली-इकाई-index}), LONG_STAGGER_MIN
   python factory.py make JSON → एक वीडियो बनाओ, Drive + YouTube (तय समय पर Public)
 """
 import json, os, sys, traceback
 import datetime as dt
 import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts
 
-LONG_TIMES = ["13:00", "15:00", "17:00", "20:00", "21:00"]   # लंबे वीडियो किस समय Public हों (IST); बैच 06:10 IST पर शुरू
-SHORT_TIME = "19:00"
+DEFAULT_LONG_TIMES = ["17:00", "20:00", "21:00", "15:00", "13:00"]   # लंबे वीडियो किस समय Public हों (IST); बैच 06:10 IST पर शुरू
+DEFAULT_SHORT_TIME = "12:30"
+
+
+def _hhmm(t):
+    h, m = map(int, t.strip().split(":")); assert 0 <= h < 24 and 0 <= m < 60
+    return f"{h:02d}:{m:02d}"
+
+
+def long_times():
+    """LONG_COUNT (डिफ़ॉल्ट 2) लंबे वीडियो के Public-समय। LONG_TIMES="17:00,20:00" से बदल सकते हैं।"""
+    n = max(0, min(5, int(os.environ.get("LONG_COUNT", "") or 2)))
+    raw = [x for x in (os.environ.get("LONG_TIMES") or "").split(",") if x.strip()]
+    times = [_hhmm(x) for x in raw] or list(DEFAULT_LONG_TIMES)
+    for t in DEFAULT_LONG_TIMES:                                # कम दिए हों तो बाकी डिफ़ॉल्ट से
+        if len(times) >= n: break
+        if t not in times: times.append(t)
+    return times[:n]
+
+
+def short_time():
+    return _hhmm(os.environ.get("SHORT_TIME") or DEFAULT_SHORT_TIME)
 
 # BA सेमेस्टर-1 (बिहार के सभी विश्वविद्यालय, 4-वर्षीय CBCS) — सभी MJC-1 (मेजर) पेपर, इकाई 1 से अंत तक।
 # रोज़ हर विषय की अगली एक इकाई का ~100 मिनट का वन-शॉट; जो विषय पूरा हो गया उसकी जगह सामान्य टॉपिक।
@@ -52,22 +74,35 @@ BA1_LEVEL = "बिहार के विश्वविद्यालय (LNM
 
 
 def ba1_topics(st, k):
-    """आज के लिए BA-1 के अधिकतम k वन-शॉट: हर विषय की अगली इकाई (दिन में एक विषय की एक ही इकाई)।"""
+    """आज के लिए BA-1 के अधिकतम k वन-शॉट: बारी-बारी से — जिस विषय की सबसे कम इकाइयाँ बनी हैं वह पहले
+    (बराबरी पर BA1 वाला क्रम); दिन में एक विषय की एक ही इकाई।"""
     pos = st.setdefault("ba1", {})
     st["ba1_prev"] = dict(pos)                                  # redo के लिए पिछली स्थिति
+    left = [(pos.get(subj, 0), idx) for idx, (subj, _, units) in enumerate(BA1) if pos.get(subj, 0) < len(units)]
     out = []
-    for subj, paper, units in BA1:
-        u = pos.get(subj, 0)
-        if u < len(units) and len(out) < k:
-            out.append((f"BA सेमेस्टर-1 {subj} {paper} — इकाई {u + 1}: {units[u]}", BA1_LEVEL))
-            pos[subj] = u + 1
+    for u, idx in sorted(left)[:k]:
+        subj, paper, units = BA1[idx]
+        out.append((f"BA सेमेस्टर-1 {subj} {paper} — इकाई {u + 1}: {units[u]}", BA1_LEVEL))
+        pos[subj] = u + 1
     return out
+
+
+def apply_ba1_set(st):
+    """BA1_SET='{"इतिहास":0,"हिंदी":1}' — विषय की अगली इकाई (0 = इकाई 1) खुद तय करो (जो बना/नहीं बना उसके हिसाब से)।"""
+    raw = (os.environ.get("BA1_SET") or "").strip()
+    if not raw: return
+    names = {s for s, _, _ in BA1}
+    pos = st.setdefault("ba1", {})
+    for subj, u in json.loads(raw).items():
+        if subj not in names: raise ValueError(f"BA1_SET में अनजान विषय: {subj}")
+        pos[subj] = max(0, int(u))
 
 
 def plan():
     st = bot.daily_state()
     today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
-    need = len(LONG_TIMES) + 1
+    LONG = long_times(); SHORT = short_time()
+    need = len(LONG) + 1
     now = dt.datetime.utcnow().timestamp()
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and now - st.get("last_ts", 0) < 18 * 3600:
         print("पिछला बैच 18 घंटे के अंदर बना था (YouTube कोटा बचाने को यह दौड़ छोड़ी)")
@@ -79,6 +114,7 @@ def plan():
         st["i"] = max(0, st["i"] - need)                      # पिछली दौड़ के वही 6 टॉपिक दोबारा
         prev = st.get("ba1_prev")
         st["ba1"] = dict(prev) if prev is not None else {s: max(0, u - 1) for s, u in st.get("ba1", {}).items()}
+    apply_ba1_set(st)
     if st["i"] + need > len(st["topics"]):                     # टॉपिक कम: नए खुद चुनो
         try:
             if not hasattr(autopilot, "new_topics"): raise RuntimeError("autopilot.new_topics नहीं है — पुराने टॉपिक दोहराएँगे")
@@ -86,16 +122,16 @@ def plan():
             if new: st["topics"] += new
         except Exception: traceback.print_exc()
     jobs = []
-    ba = ba1_topics(st, len(LONG_TIMES)) if os.environ.get("BA1_SERIES", "1") == "1" else []
+    ba = ba1_topics(st, len(LONG)) if os.environ.get("BA1_SERIES", "1") == "1" else []
     for k, (topic, level) in enumerate(ba):
-        jobs.append({"n": k + 1, "kind": "oneshot", "topic": topic, "level": level, "publish": LONG_TIMES[k]})
-    for k, t in enumerate(LONG_TIMES[len(ba):], len(ba)):
+        jobs.append({"n": k + 1, "kind": "oneshot", "topic": topic, "level": level, "publish": LONG[k]})
+    for k, t in enumerate(LONG[len(ba):], len(ba)):
         i = st["i"] + k
-        # सभी 5 लंबे वीडियो ~90 मिनट के वन-शॉट (DAILY_STORY=1 हो तो हर तीसरा कहानी)
+        # सभी लंबे वीडियो ~90 मिनट के वन-शॉट (DAILY_STORY=1 हो तो हर तीसरा कहानी)
         kind = "story" if os.environ.get("DAILY_STORY") == "1" and (i + 1) % 3 == 0 else "oneshot"
         jobs.append({"n": k + 1, "kind": kind, "topic": st["topics"][i % len(st["topics"])], "publish": t})
-    jobs.append({"n": need, "kind": "short", "topic": st["topics"][(st["i"] + len(LONG_TIMES)) % len(st["topics"])],
-                 "publish": SHORT_TIME})
+    jobs.append({"n": need, "kind": "short", "topic": st["topics"][(st["i"] + len(LONG)) % len(st["topics"])],
+                 "publish": SHORT})
     st["i"] += need; st["last"] = today; st["last_ts"] = now; bot.save_daily()
     if st.get("on", True):
         bot.send(bot.OWNER, f"⏰ आज ({today}) के {need} वीडियो बन रहे हैं:\n" +
@@ -110,6 +146,10 @@ def plan():
 
 def make(job):
     autopilot.state()["publish"] = job["publish"]            # सिर्फ़ इस runner के लिए (सहेजते नहीं)
+    # लंबे वीडियो एक साथ AI पर न टूटें: दूसरा लंबा कुछ मिनट बाद शुरू (मिनट-वाली rate limit से बचाव)
+    stag = float(os.environ.get("LONG_STAGGER_MIN", "0") or 0)
+    if job["kind"] != "short" and stag > 0 and job.get("n", 1) > 1:
+        import time; time.sleep(min(30, stag * (job["n"] - 1)) * 60)
     chat = bot.OWNER
     if job.get("level"):                                       # BA सिलेबस वाला स्तर make_oneshot तक पहुँचाओ
         _mo = media.make_oneshot

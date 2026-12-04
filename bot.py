@@ -405,7 +405,7 @@ def notes_pdf(chat):
 
 
 def daily_tick():
-    if os.environ.get("DAILY_IN_BOT") != "1": return   # रोज़ के 6 वीडियो (5 लंबे + 1 Short) अब factory.py / daily6.yml बनाता है
+    if os.environ.get("DAILY_IN_BOT") != "1": return   # रोज़ के वीडियो (2 लंबे + 1 Short) अब factory.py / daily6.yml बनाता है
     st = daily_state()
     now = dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
     today = now.strftime("%Y-%m-%d")
