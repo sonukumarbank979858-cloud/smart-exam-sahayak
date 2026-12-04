@@ -98,7 +98,22 @@ def apply_ba1_set(st):
         pos[subj] = max(0, int(u))
 
 
+RUN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".github", "daily-run.json")
+
+
+def push_inputs():
+    """push से शुरू हुई दौड़: इनपुट .github/daily-run.json से (redo, long_count, long_times, short_time, ba1_set)।"""
+    if os.environ.get("GITHUB_EVENT_NAME") != "push" or not os.path.exists(RUN_FILE): return
+    d = json.load(open(RUN_FILE, encoding="utf-8"))
+    for key, env in (("redo", "REDO_LAST"), ("long_count", "LONG_COUNT"), ("long_times", "LONG_TIMES"),
+                     ("short_time", "SHORT_TIME"), ("ba1_set", "BA1_SET")):
+        v = d.get(key)
+        if v in (None, ""): continue
+        os.environ[env] = json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else str(v)
+
+
 def plan():
+    push_inputs()
     st = bot.daily_state()
     today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
     LONG = long_times(); SHORT = short_time()

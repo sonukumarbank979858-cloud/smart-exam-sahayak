@@ -51,6 +51,15 @@ class Plan(unittest.TestCase):
         os.environ["BA1_SET"] = '{"गणित": 0}'
         with self.assertRaises(ValueError): factory.plan()
 
+    def test_push_inputs_from_run_file(self):
+        os.environ["GITHUB_EVENT_NAME"] = "push"
+        bot._daily["ba1"] = {}                               # फ़ाइल का ba1_set लागू हो
+        factory.plan(); j = self.jobs()
+        d = json.load(open(factory.RUN_FILE, encoding="utf-8"))
+        self.assertEqual([x["publish"] for x in j][-1], d["short_time"])
+        self.assertEqual(len(j), int(d["long_count"]) + 1)
+        self.assertNotIn("हिंदी", j[0]["topic"] + j[1]["topic"])
+
     def test_schedule_guard(self):
         import time
         bot._daily["last_ts"] = time.time() - 3600; os.environ["GITHUB_EVENT_NAME"] = "schedule"
