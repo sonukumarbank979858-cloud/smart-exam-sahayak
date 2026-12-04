@@ -628,10 +628,10 @@ BATCH = {"terms": 10, "mcq": 8, "short": 4, "long": 2}
 TARGET_MIN = int(os.environ.get("VIDEO_TARGET_MIN", "100"))   # one-shot वीडियो की लक्षित लंबाई (मिनट)
 
 
-def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None):
-    """एक भाग के n आइटम, छोटे टुकड़ों में और बिना दोहराव के।"""
+def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None, deadline=None):
+    """एक भाग के n आइटम, छोटे टुकड़ों में और बिना दोहराव के। deadline (time.time()) बीतने पर जितना बना उतना ही।"""
     part, tries = [], 0
-    while len(part) < n and tries < 2 * (n // BATCH[k]) + 3:
+    while len(part) < n and tries < 2 * (n // BATCH[k]) + 3 and not (deadline and time.time() > deadline):
         tries += 1
         m = min(BATCH[k], n - len(part))
         avoid = (" (do NOT repeat these, write new ones: " + "; ".join(done[-150:]) + ")") if done else ""
@@ -672,9 +672,15 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
              "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}
     parts, done = {k: [] for k in keys}, {k: [] for k in keys}
     t0 = time.time()
+    # लिखने की समय-सीमा पूरे लेखन पर (पहले सिर्फ़ "और जोड़ो" वाले हिस्से पर थी — AI की सीमा ख़त्म होने पर
+    # शुरुआती लेखन घंटों चलता रहा और GitHub job 355 मिनट पर बिना वीडियो के कट गया)
+    budget = float(os.environ.get("ONESHOT_GEN_MIN", "150")) * 60     # लिखने का समय-सीमा: बाकी समय render+upload को
+    deadline = t0 + budget
     for k in keys:
         if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
-        parts[k] = _gen_part(ai, k, sizes[k], topic, level, done[k], progress)
+        parts[k] = _gen_part(ai, k, sizes[k], topic, level, done[k], progress, deadline=deadline)
+    if not any(parts.values()):
+        raise RuntimeError("AI से वन-शॉट की कोई सामग्री नहीं बनी (सभी AI मॉडल की सीमा ख़त्म/विफल)")
 
     def est():
         return 90 + sum(academy.est_seconds(_shape(k, s, i)) for k in keys for i, s in enumerate(parts[k], 1))
@@ -682,11 +688,10 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     # लंबाई कम पड़े तो और सामग्री — बारी-बारी हिंदी अर्थ और MCQ (जो भाग चुने गए हों)
     extra = [k for k in ("terms", "mcq") if k in keys] or keys
     rounds, fails = 0, 0
-    budget = float(os.environ.get("ONESHOT_GEN_MIN", "150")) * 60     # लिखने का समय-सीमा: बाकी समय render+upload को
-    while target_min and est() < target_min * 60 and rounds < 40 and fails < 6 and time.time() - t0 < budget:
+    while target_min and est() < target_min * 60 and rounds < 40 and fails < 6 and time.time() < deadline:
         k = extra[rounds % len(extra)]; rounds += 1
         if progress: progress(f"⏱️ अभी लगभग {est() / 60:.0f} मिनट — {target_min} मिनट के लिए और {PART_TITLES[k]} जोड़ रहा हूँ…")
-        more = _gen_part(ai, k, BATCH[k], topic, level, done[k])
+        more = _gen_part(ai, k, BATCH[k], topic, level, done[k], deadline=deadline)
         if more: parts[k] += more
         else: fails += 1
 

@@ -82,9 +82,11 @@ jobs:
           ffmpeg -version | head -1 || echo "ffmpeg नहीं मिला — वीडियो नहीं बनेगा, बाकी काम चलेंगे"
       - run: mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && (fc-cache -f || true)
       - run: pip install -r requirements.txt && python -m playwright install --with-deps chromium
-      - run: python factory.py make "$JOB"
+      - run: python -u factory.py make "$JOB"
         env:
           JOB: ${{ toJSON(matrix.job) }}
+          # लिखने की कुल सीमा (मिनट); बाकी ~3.5 घंटे render+upload के लिए, ताकि 355 मिनट की job सीमा से पहले वीडियो अपलोड हो
+          ONESHOT_GEN_MIN: "120"
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           GATEWAY_TOKEN: ${{ secrets.GATEWAY_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

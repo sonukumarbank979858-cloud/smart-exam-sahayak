@@ -62,10 +62,12 @@ def upload(path, title, description="", tags=None, privacy="private", thumb=None
     if thumb and os.path.exists(thumb):
         try:
             with open(thumb, "rb") as f:
-                requests.post(f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId={vid}",
-                              headers={**H, "Content-Type": "image/jpeg"}, data=f, timeout=120).raise_for_status()
+                tr = requests.post(f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId={vid}",
+                                   headers={**H, "Content-Type": "image/jpeg"}, data=f, timeout=120)
+            if tr.status_code >= 300:   # पूरा कारण छापो (403 = चैनल फ़ोन-verify नहीं: youtube.com/verify)
+                print("thumbnail err", tr.status_code, tr.text[:500], "size", os.path.getsize(thumb), flush=True)
         except Exception as e:
-            print("thumbnail err", e)   # नए चैनल पर custom thumbnail के लिए फ़ोन-verify चाहिए
+            print("thumbnail err", e, flush=True)   # नए चैनल पर custom thumbnail के लिए फ़ोन-verify चाहिए
     link = f"https://youtube.com/shorts/{vid}" if shorts else f"https://youtu.be/{vid}"
     return vid, link
 

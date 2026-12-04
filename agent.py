@@ -131,7 +131,17 @@ def _gemini1(mdl, messages):
                       params={"key": GEMINI}, json={"contents": [{"parts": _gemini_parts(messages)}]}, timeout=240)
     j = r.json()
     try: return j["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception: raise RuntimeError(f"{r.status_code} {str(j.get('error', j))[:200]}")
+    except Exception:
+        err = j.get("error", j) if isinstance(j, dict) else j
+        # 429 का असली कारण (प्रति-मिनट या रोज़ की सीमा) details के quotaId में होता है — उसे संदेश में रखो,
+        # ताकि रोज़ की सीमा ख़त्म होने पर मॉडल घंटों तक बार-बार न आज़माया जाए
+        qids = []
+        try:
+            for d in (err.get("details") or []):
+                for v in (d.get("violations") or []):
+                    if v.get("quotaId"): qids.append(v["quotaId"])
+        except Exception: pass
+        raise RuntimeError(f"{r.status_code} {str(err)[:200]}" + (f" quotaId={','.join(qids)}" if qids else ""))
 
 
 def _gemini(messages):
