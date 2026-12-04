@@ -67,3 +67,18 @@ def split_msg(text, limit=4096):
     return parts
 ```
 - आम गलती: text[:4096] से सीधे काटना — बाकी जवाब खो जाता है; और Markdown/HTML tag बीच में कटे तो parse error आता है।
+
+## दिन 5 (05-12-2026): GitHub Actions — cron, concurrency और secrets
+- `on: schedule: - cron: "30 23 * * *"` UTC में चलता है। भारत (IST) = UTC+5:30, इसलिए यह रोज़ सुबह 5:00 IST है।
+- `concurrency: {group: bot, cancel-in-progress: false}` से एक ही समय में दो run नहीं चलते (bot दो बार शुरू होने से बचता है)।
+- Token/key हमेशा `${{ secrets.NAME }}` से लो; repo public हो तो कोड या लॉग में कभी मत लिखो।
+```yaml
+on:
+  schedule:
+    - cron: "30 23 * * *"
+  workflow_dispatch:
+concurrency:
+  group: bot
+  cancel-in-progress: false
+```
+- आम गलती: cron को IST मान लेना (वह UTC है), और secret को `echo` करके लॉग में छाप देना।
