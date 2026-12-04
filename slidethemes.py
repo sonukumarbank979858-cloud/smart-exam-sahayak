@@ -272,6 +272,10 @@ def set_mode(mode):
 
 def choose(script, ai=None, topic=""):
     """स्क्रिप्ट के लिए थीम तय करो और script['theme'] में लिखो। पहले से हो तो वही।"""
+    force = os.environ.get("FORCE_THEME", "classic")       # चैनल की तय शैली: क्लासिक लाल पट्टी + घेरे में 3D तस्वीर
+    if force in THEMES:
+        script["theme"], script["theme_why"] = force, "चैनल की तय शैली"
+        return force
     if script.get("theme") in THEMES: return script["theme"]
     mode = pref().get("mode", "auto")
     if mode in THEMES:

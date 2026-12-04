@@ -204,14 +204,14 @@ IMG_STYLE = ", vibrant detailed 3D educational illustration, cinematic lighting,
 _img_cache = {}
 
 
-def _gw_image(prompt, out):
+def _gw_image(prompt, out, style=None):
     """Cloudflare FLUX (Vyom Gateway /v1/images) — तेज़ और मुफ़्त, बिना अक्षर वाली साफ़ तस्वीर।"""
     import agent
     if not agent.GTOKEN: return None
     url = agent.GATEWAY.rsplit("/chat/completions", 1)[0] + "/images"
     for _ in range(2):
         try:
-            r = requests.post(url, json={"prompt": prompt + IMG_STYLE}, timeout=IMG_TIMEOUT,
+            r = requests.post(url, json={"prompt": prompt + (style or IMG_STYLE)}, timeout=IMG_TIMEOUT,
                               headers={"Authorization": f"Bearer {agent.GTOKEN}"})
             if r.ok and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
                 open(out, "wb").write(r.content); return out
@@ -286,20 +286,20 @@ def _wiki_image(prompt, out):
     return None
 
 
-def get_image(prompt, out, wiki=True, wq=None, label=None, blank=True, hi=None):
+def get_image(prompt, out, wiki=True, wq=None, label=None, blank=True, hi=None, style=None):
     """तस्वीर: AI (FLUX → pollinations) → Wikipedia → Wikimedia Commons → Openverse → हिंदी Wikipedia (hi = हिंदी प्रश्न)
     → label वाला कार्ड → (blank=True हो तो) सादा रंग। blank=False पर कुछ न मिले तो None (बुलाने वाला थीम-चिह्न लगाए)।"""
     if re.search(r"[\u0900-\u097F]", prompt):     # हिंदी prompt से तस्वीर में बिगड़े अक्षर आते हैं
         prompt = re.sub(r"[\u0900-\u097F]+", " ", prompt).strip(" ,") or "education study books"
-    key = prompt.strip().lower()
+    key = prompt.strip().lower() + ("|" + style if style else "")
     if key in _img_cache and os.path.exists(_img_cache[key]):
         shutil.copy(_img_cache[key], out); return out
-    got = _gw_image(prompt, out)
+    got = _gw_image(prompt, out, style)
     for k in range(POLL_TRIES if not got else 0):   # pollinations: धीमा/सीमित — कम कोशिश, छोटा timeout
         if got: break
         if k: time.sleep(4 + random.randint(0, 4))
         try:
-            url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + IMG_STYLE)
+            url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt + (style or IMG_STYLE))
                    + f"?width=768&height=768&nologo=true&seed={random.randint(1, 99999)}")
             r = requests.get(url, timeout=IMG_TIMEOUT)
             if r.ok and r.headers.get("content-type", "").startswith("image") and _valid_img(r.content):
@@ -423,6 +423,11 @@ def _hiwiki_image(text, out):
 
 # ---- प्रश्न के अनुसार दाएँ तस्वीर (सभी 8 थीम + Shorts) ----
 IMG_CACHE = os.path.join(os.environ.get("DATA_DIR", "data"), "img_cache")
+# चैनल की पसंदीदा शैली (अध्याय 16 पारिस्थितिकी वीडियो जैसी): दाएँ घेरे में तैरती 3D वस्तु
+IMG_MODE = os.environ.get("IMG_MODE", "ai3d")
+AI3D_STYLE = (", single 3D isometric diorama miniature of this subject, highly detailed realistic 3D render, "
+              "one centered object isolated on a plain solid dark navy blue background (#0e2048), soft studio lighting, "
+              "subtle shadow, no frame, no text, no letters, no words, no labels, no watermark")
 
 
 def slide_image(s, out, theme=None, view=None):
@@ -431,7 +436,16 @@ def slide_image(s, out, theme=None, view=None):
     None = MCQ में 'q', बाक़ी में 'a'। खोज सही *उत्तर* से: AI से English Wikipedia नाम, या हिंदी Wikipedia/Wikidata
     से English नाम → Wikipedia लेख की मुख्य फ़ोटो (high-res) → Commons → Openverse → आख़िर में AI-चित्र।
     छोटी/लोगो/SVG/नक्शा/बेमेल तस्वीरें अस्वीकार; डिस्क cache data/img_cache/v2। कुछ न मिले → थीम का विषय-चिह्न।
-    s['pic_source'] = 'cache' | 'net' | 'emblem'; s['pic_info'][view] = {src, entity, name, page}।"""
+    s['pic_source'] = 'cache' | 'net' | 'emblem'; s['pic_info'][view] = {src, entity, name, page}।
+    IMG_MODE=ai3d (डिफ़ॉल्ट): पहले चैनल-शैली का AI 3D चित्र (गहरे नीले सादे पृष्ठभूमि पर अकेली 3D वस्तु — घेरे में तैरती)।"""
+    if IMG_MODE == "ai3d":
+        try:
+            subj = slide_subject(s)
+            if subj and get_image(subj, out, wiki=False, blank=False, style=AI3D_STYLE) and os.path.getsize(out) > 1000:
+                s["pic_source"] = "ai3d"; s.setdefault("pic_info", {})[view or "q"] = {"src": "ai3d", "entity": subj}
+                return out
+        except Exception as e:
+            print("ai3d image err", str(e)[:200])
     try:
         import imgfind
         v = view or imgfind.default_view(s)
@@ -459,6 +473,7 @@ def _same_file(a, b):
 
 def has_answer_view(s):
     """MCQ जिसका सही उत्तर पता है → उत्तर खुलने पर तस्वीर बदलती है (प्रश्न: विषय → उत्तर: उत्तर की तस्वीर)।"""
+    if IMG_MODE == "ai3d": return False          # चैनल शैली: हर प्रश्न की एक ही 3D तस्वीर
     import imgfind
     return s.get("kind") in ("mcq", "mcq_q") and bool(imgfind.answer_text(s))
 
