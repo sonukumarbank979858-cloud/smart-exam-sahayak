@@ -634,7 +634,7 @@ def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None, dead
     while len(part) < n and tries < 2 * (n // BATCH[k]) + 3 and not (deadline and time.time() > deadline):
         tries += 1
         m = min(BATCH[k], n - len(part))
-        avoid = (" (do NOT repeat these, write new ones: " + "; ".join(done[-150:]) + ")") if done else ""
+        avoid = (" (do NOT repeat these, write new ones: " + "; ".join(x[:60] for x in done[-80:]) + ")") if done else ""
         try:
             d = json.loads(ai(ONESHOT_PARTS[k].format(topic=topic, level=level, n=m, avoid=avoid), as_json=True))
         except Exception as e:
@@ -647,6 +647,27 @@ def _gen_part(ai, k, n, topic, level, done, progress=None, total_hint=None, dead
             part.append(s); done.append(key)
         if progress and n > BATCH[k]: progress(f"✍️ {PART_TITLES[k]}: {len(part)}/{total_hint or n}")
     return part
+
+
+class ScriptTooShort(RuntimeError):
+    """AI की सीमा के कारण स्क्रिप्ट लक्ष्य से बहुत छोटी रही — अधूरा वीडियो अपलोड नहीं करते; लिखा हुआ सहेजा गया है।"""
+
+
+def _oneshot_cache_name(topic):
+    import hashlib
+    return "oneshot_cache_" + hashlib.md5(topic.encode("utf-8")).hexdigest()[:12] + ".json"
+
+
+def _cache_io(name, data=None):
+    """Drive पर वन-शॉट का लिखा हुआ हिस्सा (अगली दौड़ वहीं से आगे लिखे)। data=None → पढ़ो।"""
+    try:
+        import gdrive
+        if not gdrive.enabled(): return None
+        if data is None: return gdrive.read_json(name)
+        gdrive.write_json(name, data)
+    except Exception as e:
+        print("oneshot cache error", str(e)[:120])
+    return None
 
 
 def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, progress=None, target_min=None):
@@ -671,6 +692,14 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
                           "इस वीडियो की PDF का लिंक डिस्क्रिप्शन में है। इस वीडियो में हम ये भाग पढ़ेंगे।",
              "image_prompt": f"{meta.get('en') or 'education'}, main symbolic objects, 3D icons"}
     parts, done = {k: [] for k in keys}, {k: [] for k in keys}
+    cname = _oneshot_cache_name(topic)
+    old = _cache_io(cname) or {}
+    if old.get("parts"):                                   # पिछली दौड़ का अधूरा लिखा — वहीं से आगे
+        for k in keys:
+            parts[k] = list(old["parts"].get(k, [])); done[k] = list(old.get("done", {}).get(k, []))
+        if progress: progress("♻️ पिछली बार का लिखा हिस्सा मिला — " +
+                              ", ".join(f"{PART_TITLES[k]} {len(parts[k])}" for k in keys) + " — आगे लिख रहा हूँ")
+    save = lambda: _cache_io(cname, {"topic": topic, "parts": parts, "done": done, "ts": time.time()})
     t0 = time.time()
     # लिखने की समय-सीमा पूरे लेखन पर (पहले सिर्फ़ "और जोड़ो" वाले हिस्से पर थी — AI की सीमा ख़त्म होने पर
     # शुरुआती लेखन घंटों चलता रहा और GitHub job 355 मिनट पर बिना वीडियो के कट गया)
@@ -678,7 +707,10 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
     deadline = t0 + budget
     for k in keys:
         if progress: progress(f"✍️ {PART_TITLES[k]} लिख रहा हूँ…")
-        parts[k] = _gen_part(ai, k, sizes[k], topic, level, done[k], progress, deadline=deadline)
+        need = sizes[k] - len(parts[k])
+        if need > 0:
+            parts[k] += _gen_part(ai, k, need, topic, level, done[k], progress, deadline=deadline)
+            save()
     if not any(parts.values()):
         raise RuntimeError("AI से वन-शॉट की कोई सामग्री नहीं बनी (सभी AI मॉडल की सीमा ख़त्म/विफल)")
 
@@ -692,8 +724,16 @@ def make_oneshot(ai, topic, level="SSC, Railway, Bihar University", sizes=None, 
         k = extra[rounds % len(extra)]; rounds += 1
         if progress: progress(f"⏱️ अभी लगभग {est() / 60:.0f} मिनट — {target_min} मिनट के लिए और {PART_TITLES[k]} जोड़ रहा हूँ…")
         more = _gen_part(ai, k, BATCH[k], topic, level, done[k], deadline=deadline)
-        if more: parts[k] += more
+        if more: parts[k] += more; save()
         else: fails += 1
+
+    # गुणवत्ता की शर्त: लक्ष्य का कम-से-कम 85% (100 मिनट पर ~85 मिनट) न बने तो अधूरा वीडियो नहीं बनेगा —
+    # लिखा हुआ Drive पर सहेजा है, अगली दौड़ वहीं से पूरा करेगी
+    min_ok = float(os.environ.get("ONESHOT_MIN_OK", "0.85"))
+    if target_min and est() < target_min * 60 * min_ok:
+        save()
+        raise ScriptTooShort(f"स्क्रिप्ट अभी लगभग {est() / 60:.0f} मिनट की है (लक्ष्य {target_min} मिनट) — "
+                             "AI की आज की मुफ़्त सीमा ख़त्म; लिखा हुआ सहेज लिया, अगली दौड़ में पूरा करके ही वीडियो बनेगा")
 
     slides = [intro]
     for k in keys:

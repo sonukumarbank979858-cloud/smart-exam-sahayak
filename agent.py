@@ -10,9 +10,11 @@ import requests
 GATEWAY = os.environ.get("GATEWAY_URL", "https://vyom-gateway.sonukumarbank979858.workers.dev/v1/chat/completions")
 def _key(name):
     """Secret साफ़ करो; ग़लत (non-ASCII) key header में 'latin-1' error देती है, उसे छोड़ दो।"""
-    v = os.environ.get(name, "").strip()
-    if v and not v.isascii():
-        print(f"WARNING: {name} में ग़लत अक्षर हैं — इसे GitHub secret में दोबारा डालें"); return ""
+    raw = os.environ.get(name, "")
+    # copy-paste से आए छिपे अक्षर (zero-width space, NBSP, BOM, नई लाइन, उद्धरण चिह्न) हटाकर key बचा लो
+    v = "".join(c for c in raw if c.isascii() and c.isprintable() and not c.isspace()).strip("'\"")
+    if raw.strip() and v != raw.strip():
+        print(f"NOTE: {name} से {len(raw.strip()) - len(v)} छिपे/ग़लत अक्षर हटाए")
     return v
 
 GTOKEN = _key("GATEWAY_TOKEN")
@@ -28,7 +30,39 @@ GEMINI_MODELS = os.environ.get("GEMINI_MODELS", "gemini-3.8-flash,gemini-flash-l
                                "gemini-2.5-flash-lite,gemini-2.0-flash").split(",")
 OPENROUTER_MODELS = os.environ.get("OPENROUTER_MODELS", "openrouter/free,deepseek/deepseek-chat-v3.1:free,"
                                    "meta-llama/llama-3.3-70b-instruct:free,qwen/qwen3-235b-a22b:free").split(",")
+
+
+def _discover():
+    """Provider से अभी उपलब्ध मॉडल पूछो — हटाए गए (404) मॉडल पर समय/कोटा बर्बाद न हो, नए अपने-आप जुड़ें।"""
+    global GROQ_MODELS, GEMINI_MODELS
+    if GROQ and "GROQ_MODELS" not in os.environ:
+        try:
+            ids = [m["id"] for m in requests.get("https://api.groq.com/openai/v1/models", timeout=20,
+                                                  headers={"Authorization": f"Bearer {GROQ}"}).json().get("data", [])
+                   if m.get("active", True)]
+            text = [i for i in ids if not re.search(r"whisper|tts|guard|vision|scout|playai|orpheus|prompt|safeguard|compound", i, re.I)]
+            if text:
+                keep = [m for m in GROQ_MODELS if m in text]
+                big = sorted([i for i in text if i not in keep], key=lambda i: (not re.search(r"120b|235b|70b|kimi|k2|maverick|large", i, re.I), i))
+                GROQ_MODELS = keep + big
+                print("groq models:", ",".join(GROQ_MODELS))
+        except Exception as e: print("groq model list error", str(e)[:100])
+    if GEMINI and "GEMINI_MODELS" not in os.environ:
+        try:
+            ms = requests.get("https://generativelanguage.googleapis.com/v1beta/models", params={"key": GEMINI, "pageSize": 200},
+                              timeout=20).json().get("models", [])
+            ids = [m["name"].split("/", 1)[1] for m in ms if "generateContent" in m.get("supportedGenerationMethods", [])]
+            ok = [i for i in ids if re.search(r"flash|gemma", i) and not re.search(r"image|tts|audio|live|embedding|preview-tts|exp", i)]
+            if ok:
+                keep = [m for m in GEMINI_MODELS if m in ok]
+                rest = sorted([i for i in ok if i not in keep], key=lambda i: ("gemma" in i, "lite" in i, [-int(x) for x in re.findall(r"\d+", i)][:2]))
+                GEMINI_MODELS = keep + rest[:8]
+                print("gemini models:", ",".join(GEMINI_MODELS))
+        except Exception as e: print("gemini model list error", str(e)[:100])
+
+
 GROQ_VISION = ["meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
+_discover()
 DATA = os.environ.get("DATA_DIR", "data")
 os.makedirs(DATA, exist_ok=True)
 MEM = os.path.join(DATA, "memory.json")
@@ -225,9 +259,24 @@ def simple(prompt, as_json=False):
     if as_json:
         prompt += "\nReturn ONLY valid JSON, no markdown, no extra text."
         def check(out):
-            out = extract_json(out, want_list_ok=True); json.loads(out); return out
+            return fix_json(out)
     out, _ = chat([{"role": "user", "content": prompt}], max_tokens=8000, check=check)
     return out
+
+
+def fix_json(out):
+    """AI का JSON लो; टूटा हो (कॉमा/उद्धरण छूटा, अधूरा) तो json_repair से ठीक करो — वरना पूरा जवाब (और कोटा) बेकार जाता था।"""
+    s = extract_json(out, want_list_ok=True)
+    try:
+        json.loads(s); return s
+    except Exception as e:
+        try:
+            from json_repair import repair_json
+            obj = repair_json(s, return_objects=True)
+            if obj not in ("", None, [], {}):
+                return json.dumps(obj, ensure_ascii=False)
+        except ImportError: pass
+        raise e
 
 
 def extract_json(s, want_list_ok=False):

@@ -73,12 +73,13 @@ BA1 = [
 BA1_LEVEL = "बिहार के विश्वविद्यालय (LNMU, BRABU, पटना, PPU आदि) — BA सेमेस्टर-1 मेजर (MJC-1) परीक्षा"
 
 
-def ba1_topics(st, k):
+def ba1_topics(st, k, skip=()):
     """आज के लिए BA-1 के अधिकतम k वन-शॉट: बारी-बारी से — जिस विषय की सबसे कम इकाइयाँ बनी हैं वह पहले
     (बराबरी पर BA1 वाला क्रम); दिन में एक विषय की एक ही इकाई।"""
     pos = st.setdefault("ba1", {})
     st["ba1_prev"] = dict(pos)                                  # redo के लिए पिछली स्थिति
-    left = [(pos.get(subj, 0), idx) for idx, (subj, _, units) in enumerate(BA1) if pos.get(subj, 0) < len(units)]
+    left = [(pos.get(subj, 0), idx) for idx, (subj, _, units) in enumerate(BA1)
+            if pos.get(subj, 0) < len(units) and subj not in skip]
     out = []
     for u, idx in sorted(left)[:k]:
         subj, paper, units = BA1[idx]
@@ -137,7 +138,11 @@ def plan():
             if new: st["topics"] += new
         except Exception: traceback.print_exc()
     jobs = []
-    ba = ba1_topics(st, len(LONG)) if os.environ.get("BA1_SERIES", "1") == "1" else []
+    # पिछली बार AI-सीमा से अधूरे रहे वन-शॉट पहले (उनका लिखा हिस्सा Drive पर है), फिर नई इकाइयाँ
+    pend = pending_list()[:len(LONG)] if gdrive.enabled() else []
+    ba = [(p["topic"], p.get("level") or BA1_LEVEL) for p in pend]
+    if os.environ.get("BA1_SERIES", "1") == "1" and len(ba) < len(LONG):
+        ba += ba1_topics(st, len(LONG) - len(ba), skip={p.get("subject") for p in pend})
     for k, (topic, level) in enumerate(ba):
         jobs.append({"n": k + 1, "kind": "oneshot", "topic": topic, "level": level, "publish": LONG[k]})
     for k, t in enumerate(LONG[len(ba):], len(ba)):
@@ -159,6 +164,31 @@ def plan():
     print(json.dumps(jobs, ensure_ascii=False, indent=1))
 
 
+PENDING_FILE = "oneshot_pending.json"
+
+
+def _subj_of(topic):
+    return next((s for s, _, _ in BA1 if f" {s} " in f" {topic} "), "")
+
+
+def pending_list():
+    try: return [p for p in (gdrive.read_json(PENDING_FILE) or []) if p.get("topic")]
+    except Exception: traceback.print_exc(); return []
+
+
+def pending_add(job):
+    L = pending_list()
+    if not any(p["topic"] == job["topic"] for p in L):
+        L.append({"topic": job["topic"], "level": job.get("level", ""), "subject": _subj_of(job["topic"])})
+        gdrive.write_json(PENDING_FILE, L)
+
+
+def pending_remove(topic):
+    L = pending_list()
+    if any(p["topic"] == topic for p in L):
+        gdrive.write_json(PENDING_FILE, [p for p in L if p["topic"] != topic])
+
+
 def make(job):
     autopilot.state()["publish"] = job["publish"]            # सिर्फ़ इस runner के लिए (सहेजते नहीं)
     # लंबे वीडियो एक साथ AI पर न टूटें: दूसरा लंबा कुछ मिनट बाद शुरू (मिनट-वाली rate limit से बचाव)
@@ -170,7 +200,11 @@ def make(job):
         _mo = media.make_oneshot
         media.make_oneshot = lambda ai, topic, **kw: _mo(ai, topic, **{"level": job["level"], **kw})
     if job["kind"] != "short":
-        return bot.produce(chat, job["kind"], job["topic"], auto=True)
+        r = bot.produce(chat, job["kind"], job["topic"], auto=True)
+        if job["kind"] == "oneshot":
+            media._cache_io(media._oneshot_cache_name(job["topic"]), {})   # वीडियो बन गया — अधूरा-लिखा cache ख़ाली
+            pending_remove(job["topic"])
+        return r
     topic = job["topic"]
     bot.send(chat, f"📱 आज का Short: '{topic}'")
     out, sc, full = shorts.make(bot.gemini, topic)
@@ -187,5 +221,9 @@ if __name__ == "__main__":
     else:
         job = json.loads(sys.argv[2])
         try: make(job)
+        except media.ScriptTooShort as e:
+            try: pending_add(job)
+            except Exception: traceback.print_exc()
+            bot.send(bot.OWNER, f"⏸ वीडियो {job.get('n')} ({job.get('topic')}) अभी नहीं बनाया: {e}")
         except Exception as e:
             traceback.print_exc(); bot.send(bot.OWNER, f"⚠️ वीडियो {job.get('n')} ({job.get('topic')}) नहीं बना: {e}"); sys.exit(1)
