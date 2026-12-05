@@ -82,3 +82,18 @@ concurrency:
   cancel-in-progress: false
 ```
 - आम गलती: cron को IST मान लेना (वह UTC है), और secret को `echo` करके लॉग में छाप देना।
+
+## दिन 6 (06-12-2026): SQL — सुरक्षित query (?) और GROUP BY
+- यूज़र का टेक्स्ट कभी f-string से query में मत जोड़ो (SQL injection); `?` placeholder और tuple दो, driver खुद सुरक्षित कर देता है।
+- GROUP BY से गिनती/जोड़ निकलता है: COUNT(*), SUM(col); ORDER BY 2 DESC यानी दूसरे कॉलम से बड़ा पहले।
+```python
+import sqlite3
+db = sqlite3.connect(":memory:")
+db.execute("create table forms(id integer primary key, naam text, ras text, rakam int)")
+db.executemany("insert into forms(naam,ras,rakam) values(?,?,?)", [("Ravi","RTPS",40),("Sita","RTPS",40),("Amit","PAN",107)])
+x = "RTPS' OR '1'='1"
+print(db.execute("select naam from forms where ras=?", (x,)).fetchall())  # [] — हमला बेकार
+print(db.execute("select ras,count(*),sum(rakam) from forms group by ras order by 2 desc").fetchall())
+# [('RTPS', 2, 80), ('PAN', 1, 107)]
+```
+- आम गलती: f"... where ras='{x}'" लिखना — पूरा डेटा लीक/डिलीट हो सकता है। और db.commit() भूलने पर बदलाव सेव नहीं होता।
