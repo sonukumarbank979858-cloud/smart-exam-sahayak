@@ -69,3 +69,7 @@
 दिन 11 (05-12-2026): काम 10 Gmail — पूरा
 - नया gmail_tool.py: /mail (unread का हिंदी सार), /mail खोजो <Gmail query>, /mail draft to | विषय | निर्देश → पहले दिखाता है, 'हाँ' पर ही Drafts में रखता है; मेल कभी भेजी नहीं जाती।
 - मेल-सामग्री में छिपे निर्देश नहीं माने जाते, OTP/पासवर्ड/कार्ड सार में नहीं। Secrets: GMAIL_CLIENT_ID/SECRET/REFRESH_TOKEN (bot.yml env में जुड़े); न हों तो सेटअप-संदेश। skills/gmail.md, tests/test_gmail.py।
+
+दिन 12 (06-12-2026): काम 11 Drive/Sheets — पूरा
+- नया gdrive_tool.py: /drive खोजो <शब्द> (फ़ाइल खोज, link सहित), /sheet पढ़ो <नाम/link> [रेंज], /sheet नई नाम | header, /sheet लिखो <नाम/link> | पंक्ति: ... → पहले दिखाकर 'हाँ' पर ही नीचे नई पंक्ति (append, overwrite नहीं); Drive में कुछ मिटता/बदलता नहीं।
+- Secrets: GWS_CLIENT_ID/SECRET/REFRESH_TOKEN (scopes drive.readonly + spreadsheets; bot.yml env में जुड़े); न हों तो GDRIVE_* आज़माता है, वरना सेटअप-संदेश। skills/drive-sheets.md, tests/test_gdrive_tool.py।
