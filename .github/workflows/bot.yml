@@ -69,6 +69,9 @@ jobs:
           GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
           GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
           GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          GWS_CLIENT_ID: ${{ secrets.GWS_CLIENT_ID }}
+          GWS_CLIENT_SECRET: ${{ secrets.GWS_CLIENT_SECRET }}
+          GWS_REFRESH_TOKEN: ${{ secrets.GWS_REFRESH_TOKEN }}
           RUN_SECONDS: "20100"
           VIDEO_RES: "1080"
           VIDEO_TARGET_MIN: "100"
