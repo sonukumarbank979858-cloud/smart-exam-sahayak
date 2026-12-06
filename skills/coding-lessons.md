@@ -1,25 +1,7 @@
 keywords: code, कोड, coding, कोडिंग, program, python, पायथन, javascript, kotlin, android, bot, api, error, bug, script, website, html
 # रोज़ के कोडिंग पाठ (हर दिन नया जुड़ता है)
 
-## दिन 1 (01-12-2026): नेटवर्क कॉल जो टूटे नहीं
-- हर requests.get/post में timeout=30 दो, वरना प्रोग्राम हमेशा के लिए अटक सकता है।
-- अस्थायी गलती (429, 500, 502, 503, timeout) पर 2-3 बार retry करो, हर बार इंतज़ार दोगुना (1s, 2s, 4s)।
-- r.raise_for_status() से HTTP error पकड़ो; JSON पढ़ने से पहले जाँचो कि जवाब JSON ही है।
-```python
-import time, requests
-def get_json(url, tries=3, **kw):
-    for i in range(tries):
-        try:
-            r = requests.get(url, timeout=30, **kw)
-            if r.status_code in (429, 500, 502, 503):
-                raise RuntimeError(f"HTTP {r.status_code}")
-            r.raise_for_status()
-            return r.json()
-        except Exception as e:
-            if i == tries - 1: raise
-            time.sleep(2 ** i)
-```
-- आम गलती: except: pass — इससे असली error छिप जाता है; कम से कम print(e) करो।
+## दिन 1 (सार): नेटवर्क कॉल में timeout, retry और status जाँच हमेशा रखो।
 
 ## दिन 2 (02-12-2026): JavaScript/HTML — फ़ॉर्म इनपुट की जाँच और सुरक्षित दिखाना
 - Submit से पहले हर field जाँचो: खाली, लंबाई, पैटर्न (regex), संख्या की सीमा। सारी गलतियाँ एक साथ दिखाओ, एक-एक करके नहीं।
@@ -97,3 +79,17 @@ print(db.execute("select ras,count(*),sum(rakam) from forms group by ras order b
 # [('RTPS', 2, 80), ('PAN', 1, 107)]
 ```
 - आम गलती: f"... where ras='{x}'" लिखना — पूरा डेटा लीक/डिलीट हो सकता है। और db.commit() भूलने पर बदलाव सेव नहीं होता।
+
+## दिन 7 (07-12-2026): Debugging — पहले गलती पढ़ो, फिर print से जाँचो
+- Traceback को नीचे से ऊपर पढ़ो: आखिरी लाइन = गलती का प्रकार, उसके ऊपर = कौन सी फ़ाइल/लाइन।
+- शक वाली जगह f"{x=}" से नाम और मान साथ छापो; छोटा-सा इनपुट बनाकर दोहराओ।
+- जो मान कभी खाली हो सकता है, उसे पहले जाँचो।
+```python
+def avg(xs):
+    assert xs, "सूची खाली है"
+    return sum(xs)/len(xs)
+print(avg([2,4]))   # 3.0
+n = len([1,2]); print(f"{n=}")
+```
+- आम गलती: except: pass लिखकर गलती छिपा देना; हमेशा गलती का प्रकार पकड़ो और संदेश दिखाओ।
+
