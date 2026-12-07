@@ -3,23 +3,7 @@ keywords: code, कोड, coding, कोडिंग, program, python, पा�
 
 ## दिन 1 (सार): नेटवर्क कॉल में timeout, retry और status जाँच हमेशा रखो।
 
-## दिन 2 (02-12-2026): JavaScript/HTML — फ़ॉर्म इनपुट की जाँच और सुरक्षित दिखाना
-- Submit से पहले हर field जाँचो: खाली, लंबाई, पैटर्न (regex), संख्या की सीमा। सारी गलतियाँ एक साथ दिखाओ, एक-एक करके नहीं।
-- जाँच का logic अलग function में रखो (DOM से अलग), ताकि node में भी test हो सके।
-- यूज़र का लिखा टेक्स्ट पेज पर दिखाना हो तो el.textContent = text लिखो, innerHTML नहीं (XSS से बचाव)।
-```javascript
-function checkForm(d) {
-  const errors = [];
-  if (!d.name || d.name.trim().length < 2) errors.push("नाम कम से कम 2 अक्षर");
-  if (!/^[6-9]\d{9}$/.test(d.mobile || "")) errors.push("मोबाइल 10 अंक, 6-9 से शुरू");
-  const age = Number(d.age);
-  if (!Number.isInteger(age) || age < 14 || age > 40) errors.push("उम्र 14-40");
-  return errors;
-}
-// form.onsubmit = e => { e.preventDefault(); const err = checkForm(Object.fromEntries(new FormData(form)));
-//   msg.textContent = err.length ? err.join(", ") : "सब सही ✅"; };
-```
-- आम गलती: input का value हमेशा string होता है — "21" > "3" false देता है; पहले Number() करो। और e.preventDefault() भूलने पर पेज reload हो जाता है।
+## दिन 2 (सार): फ़ॉर्म इनपुट हमेशा जाँचो (खाली/लंबाई/पैटर्न) और दिखाते समय textContent वापरो, innerHTML नहीं।
 
 ## दिन 3 (03-12-2026): Kotlin/Android — null safety (?. और ?:)
 - Kotlin में सामान्य type null नहीं हो सकता; null चाहिए तो `String?` लिखो। इससे NullPointerException compile-time पर ही पकड़ में आता है।
@@ -93,3 +77,20 @@ n = len([1,2]); print(f"{n=}")
 ```
 - आम गलती: except: pass लिखकर गलती छिपा देना; हमेशा गलती का प्रकार पकड़ो और संदेश दिखाओ।
 
+
+## दिन 8 (08-12-2026): Algorithms — binary search (क्रमबद्ध सूची में तेज़ खोज)
+- सूची sorted हो तो बीच का मान देखो: छोटा हो तो दाएँ हिस्से में, बड़ा हो तो बाएँ में खोजो। हर बार आधी सूची कटती है (1000 में ~10 कदम)।
+- सूची sorted न हो तो binary search गलत जवाब देगा; पहले sort() करो।
+```python
+def binary_search(a, x):
+    lo, hi = 0, len(a) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if a[mid] == x: return mid
+        if a[mid] < x: lo = mid + 1
+        else: hi = mid - 1
+    return -1
+roll = [101, 105, 110, 120, 134]
+print(binary_search(roll, 120), binary_search(roll, 99))  # 3 -1
+```
+- आम गलती: while lo < hi लिखना या mid±1 भूलना — इससे अनंत लूप या आख़िरी तत्व छूट जाता है।
