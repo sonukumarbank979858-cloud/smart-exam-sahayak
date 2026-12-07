@@ -2,7 +2,7 @@
 AI: Vyom Gateway के नए मॉडल (agent.py) — पुराने Gemini 2.5 / OpenRouter :free मॉडल हटा दिए गए।"""
 import json, os, re, time, html, traceback, threading, subprocess, requests
 import datetime as dt
-import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot, quiz, gmail_tool, gdrive_tool
+import photoread, vidmeta, media, jobs, gdrive, vlib, agent, notes, news, shorts, youtube, formdocs, reminders, rtps, rtps_portal, privacy, autopilot, quiz, gmail_tool, gdrive_tool, academy_admin
 import slidethemes
 from datetime import datetime
 
@@ -47,6 +47,7 @@ HELP = ("नमस्ते! मैं Smart Exam Sahayak हूँ — कई A
         "  /quiz video (पिछले वीडियो के MCQ) · /quiz score (पिछले स्कोर) · /quiz रोको\n"
         "• /mail — Gmail की नई मेल का सार · /mail खोजो from:xyz · /mail draft नाम@x.com | विषय | क्या लिखना है (सिर्फ़ Drafts में, भेजता नहीं)\n"
         "• /drive खोजो LNMU result — Drive में फ़ाइल खोजें · /sheet पढ़ो <नाम> · /sheet लिखो <नाम> | पंक्ति: राम, 12 (पहले दिखाकर 'हाँ' पर ही) · /sheet नई नाम | कॉलम1, कॉलम2\n"
+        "• /academy note BA | इतिहास | शीर्षक | link — Academy app के लिए नोट्स/टेस्ट/सूचना का *ड्राफ़्ट* · /academy drafts · /academy publish 2 (फिर 'हाँ प्रकाशित') · /academy subjects BA\n"
         "• रिमाइंडर: कल 8 बजे याद दिलाना पढ़ाई · 30 मिनट बाद याद दिलाना पानी · हर रोज़ सुबह 6 बजे याद दिलाना उठना\n"
         "  अलार्म कल सुबह 5 बजे उठना · /remind list (सूची) · /remind delete 2 (हटाना)\n"
         "  (Drive पर सहेजे जाते हैं; bot रीस्टार्ट में छूटे तो वापस आते ही '(देर से)' लिखकर आते हैं)\n"
@@ -777,6 +778,8 @@ def handle(msg):
     if reminder_handle(chat, text):
         return
     if text and gmail_tool.handle(chat, text, send, agent.simple):
+        return
+    if text and academy_admin.handle(chat, text, send):
         return
     if text and gdrive_tool.handle(chat, text, send):
         return

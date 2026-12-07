@@ -4,3 +4,4 @@ edge-tts
 playwright
 Pillow
 json_repair
+google-auth
