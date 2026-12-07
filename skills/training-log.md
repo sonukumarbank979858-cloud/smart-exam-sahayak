@@ -73,3 +73,7 @@
 दिन 12 (06-12-2026): काम 11 Drive/Sheets — पूरा
 - नया gdrive_tool.py: /drive खोजो <शब्द> (फ़ाइल खोज, link सहित), /sheet पढ़ो <नाम/link> [रेंज], /sheet नई नाम | header, /sheet लिखो <नाम/link> | पंक्ति: ... → पहले दिखाकर 'हाँ' पर ही नीचे नई पंक्ति (append, overwrite नहीं); Drive में कुछ मिटता/बदलता नहीं।
 - Secrets: GWS_CLIENT_ID/SECRET/REFRESH_TOKEN (scopes drive.readonly + spreadsheets; bot.yml env में जुड़े); न हों तो GDRIVE_* आज़माता है, वरना सेटअप-संदेश। skills/drive-sheets.md, tests/test_gdrive_tool.py।
+
+दिन 13 (07-12-2026): काम 12 Academy app (Firebase) — पूरा
+- नया academy_admin.py: /academy note|test|notice ... से पहले सिर्फ़ ड्राफ़्ट (Drive academy_drafts.json); /academy publish N के बाद "हाँ प्रकाशित" (Live) या "हाँ छिपा के" (Hidden) लिखने पर ही Realtime DB (materials_v3 / announcements_v3) में नई प्रविष्टि — admin पैनल जैसा schema।
+- subject app में पहले से हो तभी (नया नहीं बनता), duplicate link नहीं, कुछ मिटता/बदलता नहीं; /academy subjects BA। Secrets: FIREBASE_DB_SECRET या FIREBASE_SA_JSON (bot.yml env + google-auth)। skills/academy-app.md, tests/test_academy_admin.py।
