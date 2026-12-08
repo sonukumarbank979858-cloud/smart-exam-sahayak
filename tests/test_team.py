@@ -35,3 +35,27 @@ class Team(unittest.TestCase):
              mock.patch.object(team, "research") as r:
             team.research_tick(lambda c, t: sent.append(t), 1, None, None)
             r.assert_not_called()          # 2026-12-08 मंगलवार
+
+
+class Team2(unittest.TestCase):
+    def test_styled_prefix_keeps_args(self):
+        got = {}
+        def ai(p, as_json=False): got["p"], got["j"] = p, as_json; return "x"
+        team.styled(ai, "• छोटे वाक्य")("स्क्रिप्ट लिखो", as_json=True)
+        self.assertTrue(got["p"].startswith("चैनल-शैली") and got["p"].endswith("स्क्रिप्ट लिखो") and got["j"])
+        self.assertIs(team.styled(ai, ""), ai)
+
+    def test_learn_style_top3_public_longs(self):
+        vids = [{"title": f"V{i}", "views": i, "privacy": "public", "description": "d"} for i in range(5)]
+        vids.append({"title": "S #Shorts", "views": 999, "privacy": "public"})
+        seen = {}
+        with mock.patch.object(team, "_wr"):
+            g = team.learn_style(lambda p: seen.setdefault("p", p) and "• छोटे वाक्य", vids)
+        self.assertEqual(g, "• छोटे वाक्य")
+        self.assertIn("V4", seen["p"]); self.assertNotIn("Shorts", seen["p"]); self.assertNotIn("V1 ", seen["p"])
+
+    def test_checklist(self):
+        ok, txt = team.checklist("oneshot", {"slides": [1, 2], "video_seconds": 100 * 60}, "https://drive/x", ["a", "b", "c"], [1, 2, 3], "")
+        self.assertTrue(ok); self.assertIn("3 विकल्प", txt)
+        ok, txt = team.checklist("oneshot", {"slides": [1], "video_seconds": 60 * 60}, "https://d", ["a"], [1, 2, 3], "y")
+        self.assertFalse(ok)
