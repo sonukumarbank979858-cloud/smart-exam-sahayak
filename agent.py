@@ -22,6 +22,11 @@ GEMINI = _key("GEMINI_API_KEY")
 OPENROUTER = _key("OPENROUTER_API_KEY")
 GROQ = _key("GROQ_API_KEY")
 CEREBRAS = _key("CEREBRAS_API_KEY")
+# GitHub Models — मुफ़्त आख़िरी बैकअप। Actions में workflow का अपना GITHUB_TOKEN (permissions: models: read) काफ़ी है, कोई कार्ड/नई key नहीं।
+GHM = _key("GH_MODELS_TOKEN") or _key("GITHUB_TOKEN")
+GHM_URL = os.environ.get("GH_MODELS_URL", "https://models.github.ai/inference/chat/completions")
+GHM_MODELS = [m for m in os.environ.get("GH_MODELS", "openai/gpt-4.1,openai/gpt-4.1-mini,deepseek/DeepSeek-V3-0324,"
+                                        "meta/Llama-4-Maverick-17B-128E-Instruct-FP8").split(",") if m.strip()]
 # सीधे (gateway के बिना) चलने वाले मॉडल — हर मॉडल की अपनी रोज़ की सीमा, इसलिए कई रखे हैं
 GROQ_MODELS = os.environ.get("GROQ_MODELS", "openai/gpt-oss-120b,moonshotai/kimi-k2-instruct-0905,meta-llama/llama-4-maverick-17b-128e-instruct,"
                              "llama-3.3-70b-versatile,qwen/qwen3-32b,openai/gpt-oss-20b").split(",")
@@ -218,6 +223,12 @@ def _direct(vision=False):
     return out
 
 
+def _ghmodels(vision=False):
+    """GitHub Models (मुफ़्त, रोज़ की छोटी सीमा) — बाकी सब विफल हों तब।"""
+    if not GHM or vision: return []
+    return [(f"github:{m}", lambda msgs, mt, m=m: _openai(GHM_URL, GHM, m, msgs, min(mt, 4000))) for m in GHM_MODELS]
+
+
 def chat(messages, prefer="auto", vision=False, max_tokens=4000, check=None):
     """Call models in order until one answers. Returns (text, model_used).
     पहले चुना हुआ मॉडल (prefer), फिर सीधे providers (Cerebras, Gemini, Groq, OpenRouter — कई मॉडल),
@@ -234,6 +245,7 @@ def chat(messages, prefer="auto", vision=False, max_tokens=4000, check=None):
     if GTOKEN: chain += [(m, lambda msgs, mt, m=m: _gateway(m, msgs, mt)) for m in first]
     chain += _direct(vision)
     if GTOKEN: chain += [(m, lambda msgs, mt, m=m: _gateway(m, msgs, mt)) for m in gw if m not in first]
+    chain += _ghmodels(vision)
     errs = []
     for _round in range(2):                       # सब थोड़ी देर को रुके हों (429) तो एक बार इंतज़ार करके फिर
         for name, fn in chain:
