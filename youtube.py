@@ -150,7 +150,8 @@ def recent_videos(n=15):
         st = v.get("statistics", {})
         out.append({"id": v["id"], "title": v["snippet"]["title"], "published": v["snippet"]["publishedAt"],
                     "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
-                    "comments": int(st.get("commentCount", 0)), "privacy": v.get("status", {}).get("privacyStatus", "")})
+                    "comments": int(st.get("commentCount", 0)), "privacy": v.get("status", {}).get("privacyStatus", ""),
+                    "description": v["snippet"].get("description", "")[:1500]})
     return out
 
 

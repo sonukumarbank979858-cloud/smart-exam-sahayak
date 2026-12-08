@@ -208,25 +208,34 @@ def produce(chat, kind, topic, n=None, auto=False):
         return say(f"⏳ इस run में सिर्फ़ {left:.0f} मिनट बचे हैं, और यह वीडियो बनने में लगभग {NEED_MIN.get(kind, 40)} मिनट लगते हैं। "
                    "बीच में न कटे, इसलिए अगला run शुरू होते ही (हर 6 घंटे) यह अपने-आप बनेगा और Drive लिंक यहीं आएगा।")
     _pending(clear=True)
+    import team
+    team.stage(say, "manager", team.plan_msg(topic, kind))
+    gemini_w = gemini
+    try:
+        guide = team.style_guide(agent.simple)                    # लेखक: सबसे अच्छे 3 वीडियो से सीखी शैली
+        if guide: gemini_w = team.styled(gemini, guide)
+    except Exception: traceback.print_exc()
     if kind == "story":
         say(f"✍️ '{topic}' की कहानी लिख रहा हूँ…")
-        sc = media.make_story(gemini, topic, min(n or 12, 20)); style, tag = "story", "पूरी कहानी"
+        sc = media.make_story(gemini_w, topic, min(n or 12, 20)); style, tag = "story", "पूरी कहानी"
     elif kind == "oneshot":
-        sc = media.make_oneshot(gemini, topic, progress=say); style, tag = "slides", "ONE SHOT"
+        sc = media.make_oneshot(gemini_w, topic, progress=say); style, tag = "slides", "ONE SHOT"
     else:
-        sc = media.make_script(gemini, topic, min(n or 8, 20)); style, tag = "slides", "REVISION"
+        sc = media.make_script(gemini_w, topic, min(n or 8, 20)); style, tag = "slides", "REVISION"
+    team.stage(say, "writer", f"स्क्रिप्ट तैयार — {len(sc.get('slides', []))} स्लाइड। अब एडिटर को दी।")
     t_start = time.time()
     path, full, wd = media.make_any_video(sc, style=style, progress=say, shrink=not gdrive.enabled())
     title = sc.get("title", topic)
-    say(f"⏱ बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे।")
+    team.stage(say, "editor", f"वीडियो तैयार — बनने में {(time.time() - t_start) / 60:.0f} मिनट लगे"
+               + (f", लंबाई {(sc.get('video_seconds') or 0) / 60:.0f} मिनट।" if sc.get("video_seconds") else "।"))
     fid = deliver_video(chat, sc, path, f"🎬 {title}"[:1000])
-    th = None
+    th = None; thumbs = []
     series = next((x.get("series", "") for x in sc.get("slides", []) if x.get("kind") == "intro"), "")
     try:
         badge = __import__("thumb").badge_text(topic, series) or None   # None = AI के बताए विषय से
         th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge, theme=sc.get("theme"), series=series)
-        with open(th, "rb") as f:
-            tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
+        thumbs = [p for p in [th, f"{wd}/thumb2.jpg", f"{wd}/thumb3.jpg"] if p and os.path.exists(p)]
+        send_thumbs(chat, thumbs)
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
     chs = vidmeta.from_script(sc)                       # असली स्लाइड-समय से अध्याय (0:00, ≥3, हर एक ≥10 सेकंड)
@@ -238,12 +247,24 @@ def produce(chat, kind, topic, n=None, auto=False):
                      description=desc)
         e["chapters"], e["seconds"] = chs, sc.get("video_seconds") or 0
         e["topics"] = vidmeta.topic_list(sc)
+        e["topic"] = topic
+        if len(thumbs) > 1 and gdrive.enabled():                  # बाक़ी थंबनेल विकल्प Drive पर (थंबनेल 2/3 के लिए)
+            ids = [e.get("thumb_drive")]
+            for p in thumbs[1:]:
+                try: ids.append(gdrive.upload(p, name=f"{os.path.basename(wd)}_{os.path.basename(p)}", mime="image/jpeg", public=False)[0])
+                except Exception: traceback.print_exc(); ids.append(None)
+            e["thumbs_drive"] = ids
         vlib.update(e)
     except Exception: traceback.print_exc()
+    team.stage(say, "seo", f"शीर्षक, विवरण, {len(chs)} अध्याय और {len(meta.get('tags', []))} टैग तैयार।")
     if auto and e and autopilot.state()["on"] and youtube.ready():
         do_upload(chat, e, auto=True)          # ऑटोपायलट: बिना पूछे YouTube पर (तय समय पर Public)
     else:
         say("⬆️ YouTube पर डालना हो तो लिखिए: अपलोड (मैं सबसे नए 3 वीडियो दिखाकर पूछूँगा)")
+    try:
+        _, txt = team.checklist(kind, sc, sc.get("video_full") or path, thumbs, chs, (e or {}).get("yt"))
+        team.stage(say, "manager", txt + ("\nदूसरा थंबनेल लगाना हो: थंबनेल 2" if len(thumbs) > 1 else ""))
+    except Exception: traceback.print_exc()
     remember_sc(chat, sc)
     LAST_SCRIPT[chat] = full      # स्क्रिप्ट अपने-आप नहीं भेजते; "स्क्रिप्ट" लिखने पर ही
 
@@ -413,10 +434,56 @@ def do_upload(chat, e, auto=False):
     except Exception as ex:
         traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
 
+def send_thumbs(chat, thumbs):
+    """थंबनेल विकल्प एक साथ (album) — पहला YouTube पर लगेगा।"""
+    if not thumbs: return
+    if len(thumbs) == 1:
+        with open(thumbs[0], "rb") as f:
+            tg("sendPhoto", data={"chat_id": chat, "caption": "🖼 YouTube थंबनेल (1280×720)"}, files={"photo": ("thumb.jpg", f)})
+        return
+    files, media_ = {}, []
+    for i, p in enumerate(thumbs, 1):
+        files[f"t{i}"] = (f"thumb{i}.jpg", open(p, "rb"))
+        media_.append({"type": "photo", "media": f"attach://t{i}",
+                       **({"caption": f"🖼 थंबनेल डिज़ाइनर: {len(thumbs)} विकल्प। 1 लगेगा; बदलना हो तो लिखिए: थंबनेल 2"} if i == 1 else {})})
+    try: tg("sendMediaGroup", data={"chat_id": chat, "media": json.dumps(media_, ensure_ascii=False)}, files=files)
+    finally:
+        for f in files.values(): f[1].close()
+
+def thumb_pick(chat, text):
+    m = re.match(r"^(?:थंबनेल|thumbnail|thumb)\s*(?:बदलो|badlo|change)?\s*(\d)$", text.strip(), re.I)
+    if not m: return False
+    k = int(m.group(1))
+    e = LAST_YT.get(chat)
+    if not e:
+        for x in vlib.load():
+            if x.get("yt"): x.setdefault("yt_id", re.split(r"[/=]", x["yt"])[-1]); e = LAST_YT[chat] = x; break
+    ids = (e or {}).get("thumbs_drive") or []
+    if not e or not 1 <= k <= len(ids) or not ids[k - 1]:
+        send(chat, "इस वीडियो के थंबनेल-विकल्प नहीं मिले।"); return True
+    try:
+        p = gdrive.download(ids[k - 1], f"/tmp/thpick_{ids[k - 1]}.jpg")
+        stt, why = youtube.set_thumbnail(e["yt_id"], p)
+        if stt == "ok":
+            e["thumb_drive"] = ids[k - 1]; vlib.update(e)
+            send(chat, f"✅ थंबनेल {k} लगा दिया।\n🔗 {e.get('yt')}")
+        else: send(chat, f"⚠️ थंबनेल नहीं लगा ({why or stt}). YouTube quota हो तो दोपहर 1:30 IST के बाद फिर लिखिए।")
+    except Exception as ex:
+        traceback.print_exc(); send(chat, f"⚠️ थंबनेल नहीं लगा: {str(ex)[:300]}")
+    return True
+
 def team_cmd(chat, text):
     """/ideas [अभी] · /idea N · /publish [N] [अभी] — YouTube टीम (team.py)।"""
     import team
     t = text.strip()
+    if thumb_pick(chat, t): return True
+    m = re.match(r"^/team\s+(.{3,})$", t, re.I)                 # एक लाइन → पूरी टीम (मैनेजर काम बाँटे)
+    if m:
+        produce(chat, "oneshot", m.group(1).strip()[:80], auto=True); return True
+    if re.match(r"^/?(शैली|style)\s*(सीखो|learn|अभी)?$", t, re.I):
+        g = team.learn_style(agent.simple)
+        send(chat, ("✍️ लेखक ने सबसे ज़्यादा देखे गए 3 वीडियो से शैली सीखी:\n" + g) if g else "शैली सीखने के लिए अभी YouTube से आँकड़े नहीं मिले।")
+        return True
     if re.match(r"^/?(ideas|आइडिया)\s*(अभी|now|abhi)$", t, re.I):
         send(chat, "🧠 रिसर्चर काम पर: 10 आइडिया, कारण और स्रोत के साथ… (2-3 मिनट)")
         team.research_tick(send, chat, agent.simple, agent.web_search,

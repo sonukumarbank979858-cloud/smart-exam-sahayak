@@ -1083,10 +1083,17 @@ def thumbnail_pro(ai, topic, title, wd, kind="oneshot", badge=None, theme=None, 
             tag = {"story": "पूरी कहानी", "slides": "फटाफट रिवीज़न"}.get(kind, "ONE SHOT क्लास")
             books = [str(b)[:18] for b in (info.get("books") or []) if b][:3] or [info.get("subject") or "Smart Exam", "MCQ + Notes", "All Exams"]
             pts = [str(p)[:16] for p in (info.get("points") or []) if p][:4]
-            return thumbpro.make(clean, f"{wd}/thumb.jpg", bg=bg, pics=pics, series=ser, subject=(info.get("course") or "")[:22],
-                                 unit=unit, en=(info.get("en") or "")[:32], tag=tag,
-                                 bottom="SSC, Railway, BPSC एवं सभी परीक्षाओं हेतु", book_labels=books,
-                                 points=pts if not bg else (), badge="")
+            kw = dict(title=clean, bg=bg, pics=pics, series=ser, subject=(info.get("course") or "")[:22],
+                      unit=unit, en=(info.get("en") or "")[:32], tag=tag,
+                      bottom="SSC, Railway, BPSC एवं सभी परीक्षाओं हेतु", book_labels=books,
+                      points=pts if not bg else (), badge="")
+            main = thumbpro.make(out=f"{wd}/thumb.jpg", **kw)
+            if main and os.environ.get("THUMB_VARIANTS", "1") != "0":   # थंबनेल डिज़ाइनर: 2 और विकल्प (thumb2/3.jpg)
+                try:
+                    import team
+                    team.thumb_variants(thumbpro.make, kw, wd)
+                except Exception: traceback.print_exc()
+            return main
         except Exception: traceback.print_exc()
     # पुराना डिज़ाइन (fallback)
     L = get_image((info.get("left") or topic) + f", related to {info.get('en') or 'Indian exam topic'}", f"{wd}/thL.jpg", wiki=False)

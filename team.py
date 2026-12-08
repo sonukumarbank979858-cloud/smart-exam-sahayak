@@ -130,6 +130,8 @@ def research_tick(send, chat, simple, web_search, done_fn=lambda: [], force=Fals
         if youtube.ready(): top = sorted(youtube.recent_videos(20), key=lambda v: v.get("views", 0), reverse=True)
     except Exception: traceback.print_exc()
     ideas = research(simple, web_search, done_fn(), top)
+    try: learn_style(simple, top)                                  # लेखक की शैली भी हर हफ़्ते ताज़ा
+    except Exception: traceback.print_exc()
     _wr(IDEAS_FILE, {"week": wk, "made": n.strftime("%Y-%m-%d %H:%M"), "ideas": ideas})
     txt = ideas_text(ideas, n.strftime("%Y-%m-%d"))
     for i in range(0, len(txt), 3900): send(chat, txt[i:i + 3900])
@@ -196,3 +198,116 @@ def set_public(vid, publish_at=None):
                      data=json.dumps({"id": vid, "status": stt}), timeout=60)
     r.raise_for_status()
     return True
+
+
+# ---------------------------------------------------------------- 4. लेखक: चैनल-शैली सबसे अच्छे 3 वीडियो से
+STYLE_FILE = "style_guide.json"
+
+
+def learn_style(simple, vids=None):
+    """सबसे ज़्यादा देखे गए 3 वीडियो (शीर्षक + विवरण, जिसमें असली स्क्रिप्ट का सार और टॉपिक-सूची है) से
+    5-6 लाइन की लिखने की शैली। Drive पर style_guide.json। कुछ न मिले तो None।"""
+    try:
+        if vids is None:
+            import youtube
+            if not youtube.ready(): return None
+            vids = youtube.recent_videos(50)
+        top = sorted([v for v in vids if v.get("privacy") == "public" and "#shorts" not in v.get("title", "").lower()],
+                     key=lambda v: v.get("views", 0), reverse=True)[:3]
+        if not top: return None
+        samples = "\n\n".join(f"[{i}] {v['title']} ({v.get('views', 0)} views)\n{(v.get('description') or '')[:900]}"
+                              for i, v in enumerate(top, 1))
+        g = simple("ये Smart Exam Academy के सबसे ज़्यादा देखे गए 3 वीडियो हैं (शीर्षक + विवरण):\n" + samples +
+                   "\n\nइनसे चैनल की लिखने-बोलने की शैली 5-6 छोटे निर्देशों में हिंदी में लिखो (शुरुआत कैसे, वाक्य कितने छोटे, "
+                   "उदाहरण कैसे, संबोधन कैसा, अंत कैसे)। सिर्फ़ शैली — कोई तथ्य, तारीख़ या टॉपिक नहीं। हर निर्देश • से।")
+        g = (g or "").strip()[:900]
+        if not g: return None
+        _wr(STYLE_FILE, {"made": now().strftime("%Y-%m-%d"), "from": [v["title"][:80] for v in top], "guide": g})
+        return g
+    except Exception:
+        traceback.print_exc(); return None
+
+
+def style_guide(simple=None, max_age_days=8):
+    st = _rd(STYLE_FILE, {})
+    g = st.get("guide")
+    try: old = (now().date() - dt.date.fromisoformat(st.get("made", "2000-01-01"))).days > max_age_days
+    except Exception: old = True
+    if (not g or old) and simple: g = learn_style(simple) or g
+    return g or ""
+
+
+def styled(ai, guide):
+    """लेखक को चैनल-शैली के साथ काम दो: हर स्क्रिप्ट-प्रॉम्प्ट के आगे शैली (नियम/JSON-ढाँचा वही रहता है)।"""
+    if not guide: return ai
+    pre = ("चैनल-शैली (सिर्फ़ भाषा और प्रस्तुति के लिए; नीचे के सारे नियम, लंबाई और JSON ढाँचा ज्यों-के-त्यों मानो):\n"
+           + guide + "\n\n")
+    def w(prompt, *a, **k): return ai(pre + prompt, *a, **k)
+    return w
+
+
+# ---------------------------------------------------------------- 5. थंबनेल डिज़ाइनर: 3 विकल्प
+THUMB_VARIANTS = [
+    {},                                                                            # 1: चैनल का मूल डिज़ाइन
+    {"tag": "MCQ + प्रश्न-उत्तर", "bottom": "परीक्षा में बार-बार पूछे गए प्रश्न", "mirror": True},
+    {"tag": "पूरा अध्याय एक वीडियो में", "bottom": "100% सिलेबस • आसान हिंदी में", "warm": True},
+]
+
+
+def thumb_variants(make_fn, base_kw, wd):
+    """make_fn = thumbpro.make; base_kw = मूल थंबनेल के आर्ग्युमेंट। thumb2.jpg, thumb3.jpg बनाओ (मूल thumb.jpg पहला)।"""
+    out = []
+    try:
+        from PIL import Image, ImageEnhance, ImageOps
+    except Exception: return out
+    for i, v in enumerate(THUMB_VARIANTS[1:], 2):
+        try:
+            kw = dict(base_kw)
+            if v.get("tag"): kw["tag"] = v["tag"]
+            if v.get("bottom"): kw["bottom"] = v["bottom"]
+            bg = kw.get("bg")
+            if bg and (v.get("mirror") or v.get("warm")):
+                im = Image.open(bg).convert("RGB")
+                if v.get("mirror"): im = ImageOps.mirror(im)
+                if v.get("warm"):
+                    im = ImageEnhance.Color(im).enhance(1.35); im = ImageEnhance.Contrast(im).enhance(1.12)
+                nb = f"{wd}/thBG{i}.jpg"; im.save(nb, quality=92); kw["bg"] = nb
+            p = make_fn(out=f"{wd}/thumb{i}.jpg", **kw)
+            if p: out.append(p)
+        except Exception: traceback.print_exc()
+    return out
+
+
+# ---------------------------------------------------------------- 6. मैनेजर: काम बाँटना + आख़िरी जाँच
+ROLES = {"manager": "👔 मैनेजर", "research": "🧠 रिसर्चर", "writer": "✍️ लेखक", "editor": "🎬 एडिटर",
+         "thumb": "🖼 थंबनेल डिज़ाइनर", "seo": "🔤 SEO", "upload": "⬆️ अपलोडर", "analyst": "📊 विश्लेषक"}
+
+
+def stage(say, role, text):
+    try: say(f"{ROLES.get(role, role)}: {text}")
+    except Exception: traceback.print_exc()
+
+
+def plan_msg(topic, kind):
+    k = {"oneshot": "One-Shot", "story": "कहानी", "slides": "रिवीज़न"}.get(kind, kind)
+    return (f"'{topic}' ({k}) का काम बाँट दिया —\n"
+            "✍️ लेखक: स्क्रिप्ट (चैनल-शैली में) → 🎬 एडिटर: वीडियो → 🖼 थंबनेल: 3 विकल्प → "
+            "🔤 SEO: शीर्षक, विवरण, अध्याय, टैग → ⬆️ अपलोडर → 👔 मैं आख़िर में जाँचकर बताऊँगा।")
+
+
+def checklist(kind, sc, path, thumbs, chapters, uploaded, target_min=85):
+    """आख़िरी जाँच: (ठीक?, संदेश)। सिर्फ़ असली चीज़ें जाँचें — कुछ गढ़ना नहीं।"""
+    import os as _os
+    secs = (sc or {}).get("video_seconds") or 0
+    ok_v = bool(path) and _os.path.exists(path) if path and not str(path).startswith("http") else bool(path)
+    rows = [("स्क्रिप्ट", bool((sc or {}).get("slides")), f"{len((sc or {}).get('slides', []))} स्लाइड"),
+            ("वीडियो", ok_v, f"{secs / 60:.0f} मिनट" if secs else ""),
+            ("थंबनेल", bool(thumbs), f"{len(thumbs)} विकल्प" if thumbs else ""),
+            ("अध्याय", len(chapters or []) >= 3, f"{len(chapters or [])}"),
+            ("YouTube", bool(uploaded), "डाला" if uploaded else "अभी नहीं")]
+    if kind == "oneshot" and secs:
+        rows.insert(2, ("लंबाई", secs >= target_min * 60, f"लक्ष्य {target_min}+ मिनट"))
+    good = all(r[1] for r in rows if r[0] != "YouTube")
+    txt = ("सब तैयार है, एक बार देख लीजिए ✅" if good else "कुछ कमी रह गई, देख लीजिए ⚠️") + "\n" + \
+          "\n".join(f"{'✅' if r[1] else '❌'} {r[0]}" + (f" — {r[2]}" if r[2] else "") for r in rows)
+    return good, txt
