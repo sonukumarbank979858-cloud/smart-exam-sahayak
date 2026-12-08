@@ -9,7 +9,7 @@ DATA = os.environ.get("DATA_DIR", "data")
 FILE = os.path.join(DATA, "autopilot.json")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 DEFAULT = {"on": True, "publish": "18:00", "privacy": "public", "comments": "ask", "every_h": 3,
-           "last_c": 0, "seen": [], "pending": [], "report_day": "", "scope_warned": "", "exam": "BA (LNMU), BPSC, SSC, बिहार पुलिस"}
+           "last_c": 0, "seen": [], "pending": [], "report_day": "", "scope_warned": "", "exam": "BA (LNMU), BPSC, SSC, बिहार पुलिस", "approve": False}
 _st = None
 
 
@@ -194,8 +194,11 @@ def status():
             f"• टॉपिक ख़त्म होने पर नए ट्रेंडिंग टॉपिक खुद चुनेगा\n"
             f"• हर अपलोड में थंबनेल + विवरण + अध्याय (timestamps) अपने-आप (/vidinfo से पहले देखें)\n"
             f"• comments: {'हर ' + str(st['every_h']) + ' घंटे, आपकी हाँ से' if st['comments'] == 'ask' else ('अपने-आप जवाब' if st['comments'] == 'auto' else 'बंद')}\n"
-            f"• हर रविवार रात 8 बजे views रिपोर्ट\n\n"
-            "आदेश: /auto on | off · /auto समय 18:00 · /auto तुरंत · /auto comments ask|auto|off · /auto comments (अभी देखो) · /auto report · /auto topics")
+            f"• हर रविवार रात 8 बजे views रिपोर्ट\n"
+            f"• हर सोमवार 9 बजे 10 नए आइडिया, कारण और स्रोत के साथ (/ideas, /idea 3)\n"
+            f"• हर अपलोड पर 5 शीर्षक विकल्प + लोगों की खोज (शीर्षक बदलो 2)\n"
+            f"• मंज़ूरी: {'चालू — आपकी /publish पर ही Public' if st.get('approve') else 'बंद — तय समय पर अपने-आप Public'}\n\n"
+            "आदेश: /auto on | off · /auto मंज़ूरी on|off · /auto समय 18:00 · /auto तुरंत · /auto comments ask|auto|off · /auto comments (अभी देखो) · /auto report · /auto topics")
 
 
 def command(send, chat, arg, simple, web_search, daily):
@@ -208,6 +211,11 @@ def command(send, chat, arg, simple, web_search, daily):
         st["publish"] = f"{int(m.group(1)):02d}:{m.group(2)}"; save(); return send(chat, f"⏰ रोज़ का वीडियो {st['publish']} बजे IST Public होगा।")
     if a in ("तुरंत", "now-publish", "turant"):
         st["publish"] = ""; save(); return send(chat, "ठीक है, बनते ही अपलोड होगा।")
+    m = re.match(r"^(?:मंज़ूरी|मंजूरी|manjuri|approve|approval)\s*(on|off|चालू|बंद)?$", a, re.I)
+    if m:
+        if m.group(1): st["approve"] = m.group(1).lower() in ("on", "चालू"); save()
+        return send(chat, ("🔒 मंज़ूरी चालू: हर वीडियो Private अपलोड होगा, आप /publish लिखेंगे तभी Public।" if st.get("approve") else
+                           "🔓 मंज़ूरी बंद: वीडियो तय समय पर अपने-आप Public होंगे।") + "\n(/auto मंज़ूरी on | off)")
     if a in ("public", "private", "unlisted"):
         st["privacy"] = a; save(); return send(chat, f"अपलोड: {a}")
     m = re.match(r"^comments?\s*(ask|auto|off)?$", a, re.I)

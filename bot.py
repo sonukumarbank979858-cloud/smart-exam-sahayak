@@ -289,6 +289,25 @@ def yt_pick(chat, text):
         e = tw[1]; _meta_for(e, t[:100])
         do_upload(chat, e); return True
     m_t = re.match(r"^(?:शीर्षक|टाइटल|title|naam|नाम)\s*(?:बदलो|बदल दो|badlo|change)?\s*[:：-]?\s+(.{3,})$", t, re.I)
+    m_n = re.match(r"^(?:शीर्षक|टाइटल|title|naam|नाम)\s*(?:बदलो|बदल दो|badlo|change)?\s*[:：-]?\s*(\d)$", t, re.I)
+    if m_n:                                          # SEO विकल्प नंबर से (team.py)
+        if not LAST_YT.get(chat):
+            for x in vlib.load():
+                if x.get("yt"):
+                    x.setdefault("yt_id", re.split(r"[/=]", x["yt"])[-1]); LAST_YT[chat] = x; break
+        e = LAST_YT.get(chat); opts = (e or {}).get("title_options") or []
+        k = int(m_n.group(1))
+        if not e or not 1 <= k <= len(opts):
+            send(chat, "इस वीडियो के शीर्षक-विकल्प नहीं मिले। पूरा नया शीर्षक लिखिए: शीर्षक बदलो नया शीर्षक"); return True
+        new_t = opts[k - 1] + (" #Shorts" if e.get("shorts") and "#shorts" not in opts[k - 1].lower() else "")
+        try:
+            e["title"] = new_t[:100]
+            youtube.set_title(e["yt_id"], e["title"], e.get("description", ""), e.get("tags"))
+            vlib.update(e)
+            send(chat, f"✅ शीर्षक {k} लगा दिया: '{e['title']}'\n🔗 {e.get('yt')}")
+        except Exception as ex:
+            traceback.print_exc(); send(chat, f"⚠️ शीर्षक नहीं बदला: {str(ex)[:300]}")
+        return True
     if m_t and not LAST_YT.get(chat):
         for x in vlib.load():                       # रीस्टार्ट के बाद: लाइब्रेरी में आख़िरी अपलोड
             if x.get("yt"):
@@ -357,22 +376,82 @@ def do_upload(chat, e, auto=False):
         path = vlib.local_file(e)
         if not path: return send(chat, "⚠️ इस वीडियो की फ़ाइल नहीं मिली (न डिस्क पर, न Drive पर)।")
         pa = autopilot.publish_at() if auto else None
-        kw = {"publish_at": pa[0]} if pa else {}
+        approve = bool(auto and autopilot.state().get("approve"))      # पब्लिश बटन मालिक के हाथ
+        kw = {"publish_at": pa[0]} if pa and not approve else {}
         desc = vidmeta.ensure_chapters(e.get("description", ""), e.get("chapters"), e.get("seconds") or 0)   # अध्याय कभी न छूटें
+        seo = ""
+        if auto:                                                       # SEO कर्मचारी: 5 शीर्षक + लोगों की खोज
+            try:
+                import team
+                opts, words = team.title_options(agent.simple, title, e.get("topic", ""))
+                e["title_options"] = opts
+                if words: e["tags"] = team.extra_tags(e.get("tags"), words)
+                if len(opts) > 1: seo = team.seo_note(opts, words)
+            except Exception: traceback.print_exc()
         vid, link = youtube.upload(path, title, desc, e.get("tags"),
-                                   autopilot.state()["privacy"] if auto else "private",
+                                   "private" if approve else (autopilot.state()["privacy"] if auto else "private"),
                                    vlib.local_thumb(e), e.get("shorts"), **kw)
         e["yt"], e["yt_id"] = link, vid
+        if approve:
+            try:
+                import team
+                q = team._rd("approve_queue.json", [])
+                q.append({"vid": vid, "title": title, "link": link, "slot": pa[0] if pa else "", "slot_txt": pa[1] if pa else ""})
+                team._wr("approve_queue.json", q[-20:])
+            except Exception: traceback.print_exc()
         LAST_YT[chat] = e
         try: vlib.update(e)
         except Exception: traceback.print_exc()
-        when = (f"⏰ {pa[1]} IST पर अपने-आप Public होगा।" if pa else
+        when = (("🔒 Private है — आपकी मंज़ूरी का इंतज़ार। देखकर लिखिए: /publish (सूची) या /publish 1"
+                 + (f" ({pa[1]} IST पर Public होगा)" if pa else "")) if approve else
+                f"⏰ {pa[1]} IST पर अपने-आप Public होगा।" if pa else
                 ("अभी Private है — YouTube Studio में देखकर Public कर दीजिए।" if not auto or autopilot.state()["privacy"] == "private" else "Public डाला।"))
         send(chat, f"✅ मैंने अपलोड कर दिया है: '{title}'\n🔗 {link}\n{when}\n"
                    "(Google की unverified ऐप हो तो YouTube इसे Private ही रखता है — तब Studio में Public करना होगा।)\n"
                    "शीर्षक बदलना हो तो लिखिए: शीर्षक बदलो नया शीर्षक")
+        if seo: send(chat, seo)
     except Exception as ex:
         traceback.print_exc(); send(chat, f"⚠️ अपलोड नहीं हुआ: {str(ex)[:300]}")
+
+def team_cmd(chat, text):
+    """/ideas [अभी] · /idea N · /publish [N] [अभी] — YouTube टीम (team.py)।"""
+    import team
+    t = text.strip()
+    if re.match(r"^/?(ideas|आइडिया)\s*(अभी|now|abhi)$", t, re.I):
+        send(chat, "🧠 रिसर्चर काम पर: 10 आइडिया, कारण और स्रोत के साथ… (2-3 मिनट)")
+        team.research_tick(send, chat, agent.simple, agent.web_search,
+                           lambda: daily_state()["topics"][:daily_state()["i"]], force=True); return True
+    if re.match(r"^/?(ideas|आइडिया)$", t, re.I):
+        st = team._rd(team.IDEAS_FILE, {})
+        txt = team.ideas_text(st.get("ideas") or [], st.get("made", ""))
+        for i in range(0, len(txt), 3900): send(chat, txt[i:i + 3900])
+        return True
+    m = re.match(r"^/?(?:idea|आइडिया)\s+(\d{1,2})$", t, re.I)
+    if m:
+        team.pick_idea(send, chat, int(m.group(1))); return True
+    m = re.match(r"^/publish(?:\s+(\d{1,2}))?(?:\s+(अभी|now|abhi))?$", t, re.I)
+    if m:
+        q = team._rd("approve_queue.json", [])
+        if not m.group(1):
+            if not q: send(chat, "मंज़ूरी के लिए कोई वीडियो नहीं रुका है।"); return True
+            send(chat, "🔒 मंज़ूरी का इंतज़ार:\n" + "\n".join(
+                f"{i}. {x['title'][:70]}\n   {x['link']}" + (f"  (समय: {x['slot_txt']})" if x.get("slot_txt") else "")
+                for i, x in enumerate(q, 1)) + "\n\nलिखिए: /publish 1 (तय समय पर) या /publish 1 अभी"); return True
+        k = int(m.group(1))
+        if not 1 <= k <= len(q): send(chat, "यह नंबर सूची में नहीं है। देखें: /publish"); return True
+        x = q[k - 1]
+        try:
+            from datetime import datetime, timezone, timedelta
+            slot = x.get("slot")
+            later = bool(slot) and not m.group(2) and datetime.strptime(slot, "%Y-%m-%dT%H:%M:%S.000Z").replace(
+                tzinfo=timezone.utc) > datetime.now(timezone.utc) + timedelta(minutes=5)
+            team.set_public(x["vid"], slot if later else None)
+            team._wr("approve_queue.json", [y for y in q if y["vid"] != x["vid"]])
+            send(chat, f"✅ '{x['title'][:70]}' " + (f"{x['slot_txt']} IST पर Public होगा।" if later else "अभी Public कर दिया।") + f"\n🔗 {x['link']}")
+        except Exception as ex:
+            traceback.print_exc(); send(chat, f"⚠️ Public नहीं हुआ: {str(ex)[:300]}")
+        return True
+    return False
 
 def vid_info(chat):
     """आख़िरी बने वीडियो का YouTube विवरण + अध्याय + थंबनेल — सिर्फ़ दिखाना, कुछ अपलोड/Public नहीं।"""
@@ -760,6 +839,8 @@ def handle(msg):
         arg = re.sub(r"^/?(auto|ऑटो|autopilot)\s*", "", text, flags=re.I)
         tg("sendChatAction", data={"chat_id": chat, "action": "typing"})
         return autopilot.command(send, chat, arg, agent.simple, agent.web_search, daily_state())
+    if team_cmd(chat, text):
+        return
     if re.match(r"^/(vidinfo|ytinfo)\b", text, re.I) or text in ("विवरण दिखाओ", "वीडियो विवरण", "अध्याय दिखाओ"):
         return vid_info(chat)
     if text.startswith(("याद रखो", "yaad rakho", "Yaad rakho")):
@@ -1037,6 +1118,11 @@ def main():
         try: jobs.tick(send, OWNER)
         except Exception: traceback.print_exc()
         try: autopilot.comments_tick(send, OWNER, agent.simple); autopilot.report(send, OWNER, agent.simple)
+        except Exception: traceback.print_exc()
+        try:                                          # रिसर्चर: हर सोमवार 09:00 IST
+            import team
+            team.research_tick(send, OWNER, agent.simple, agent.web_search,
+                               lambda: daily_state()["topics"][:daily_state()["i"]])
         except Exception: traceback.print_exc()
 
 if __name__ == "__main__":
