@@ -5,19 +5,7 @@ keywords: code, कोड, coding, कोडिंग, program, python, पा�
 
 ## दिन 2 (सार): फ़ॉर्म इनपुट हमेशा जाँचो (खाली/लंबाई/पैटर्न) और दिखाते समय textContent वापरो, innerHTML नहीं।
 
-## दिन 3 (03-12-2026): Kotlin/Android — null safety (?. और ?:)
-- Kotlin में सामान्य type null नहीं हो सकता; null चाहिए तो `String?` लिखो। इससे NullPointerException compile-time पर ही पकड़ में आता है।
-- `?.` null हो तो आगे नहीं बढ़ता, `?:` (elvis) null पर default देता है।
-```kotlin
-fun main() {
-    val naam: String? = null
-    println(naam?.length ?: 0)          // 0
-    val shahar: String? = "Patna"
-    println(shahar?.uppercase() ?: "NA") // PATNA
-}
-```
-- Android में EditText का text/intent extras अक्सर null आते हैं — `?: ""` से default दो।
-- आम गलती: `!!` हर जगह लगाना — null पर app crash हो जाता है। `?.`, `?:` या `if (x != null)` इस्तेमाल करो।
+## दिन 3 (सार): Kotlin में `?.` null पर रुकता है और `?:` default देता है; `!!` से बचो।
 
 ## दिन 4 (04-12-2026): Telegram bot — लंबा जवाब टुकड़ों में भेजना
 - Telegram एक संदेश में अधिकतम 4096 अक्षर लेता है; ज़्यादा भेजोगे तो sendMessage error देगा।
@@ -94,3 +82,19 @@ roll = [101, 105, 110, 120, 134]
 print(binary_search(roll, 120), binary_search(roll, 99))  # 3 -1
 ```
 - आम गलती: while lo < hi लिखना या mid±1 भूलना — इससे अनंत लूप या आख़िरी तत्व छूट जाता है।
+
+## दिन 9 (09-12-2026): API — JSON लेना और गलतियाँ सँभालना
+- API से डेटा लेते समय timeout दो और HTTP error (404, 500) तथा network error अलग-अलग पकड़ो।
+- जवाब हमेशा JSON मानकर सीधे मत चलाओ; पहले जाँचो कि "error" तो नहीं आया।
+```python
+import json, urllib.request, urllib.error
+def get_json(url, timeout=10):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        return {"error": e.code}
+    except (urllib.error.URLError, TimeoutError):
+        return {"error": "network"}
+```
+- आम गलती: timeout न देना (bot हमेशा के लिए अटक सकता है) या key को URL/कोड में सीधे लिखकर public repo में डाल देना।
