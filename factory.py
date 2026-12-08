@@ -7,7 +7,7 @@ workflow: .github/workflows/daily6.yml
 """
 import json, os, sys, traceback
 import datetime as dt
-import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts
+import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts, newsshorts
 
 DEFAULT_LONG_TIMES = ["17:00", "20:00", "21:00", "15:00", "13:00"]   # लंबे वीडियो किस समय Public हों (IST); बैच 06:10 IST पर शुरू
 DEFAULT_SHORT_TIME = "12:30"
@@ -31,6 +31,14 @@ def long_times():
 
 def short_time():
     return _hhmm(os.environ.get("SHORT_TIME") or DEFAULT_SHORT_TIME)
+
+
+# रोज़ 4 अपडेट Shorts: नौकरी, स्कॉलरशिप, एडमिशन, मोटिवेशन (ताज़ा ख़बरों की तारीख़ों के साथ)। NEWS_SHORTS=0 → पुराना 1 क्विज़ Short
+DEFAULT_NEWS_TIMES = ["08:00", "12:30", "16:00", "19:00"]
+def news_times():
+    raw = [x for x in (os.environ.get("SHORT_TIMES") or "").split(",") if x.strip()]
+    t = [_hhmm(x) for x in raw] or list(DEFAULT_NEWS_TIMES)
+    return (t + DEFAULT_NEWS_TIMES[len(t):])[:4]
 
 # BA सेमेस्टर-1 (बिहार के सभी विश्वविद्यालय, 4-वर्षीय CBCS) — सभी MJC-1 (मेजर) पेपर, इकाई 1 से अंत तक।
 # रोज़ हर विषय की अगली एक इकाई का ~100 मिनट का वन-शॉट; जो विषय पूरा हो गया उसकी जगह सामान्य टॉपिक।
@@ -107,7 +115,7 @@ def push_inputs():
     if os.environ.get("GITHUB_EVENT_NAME") != "push" or not os.path.exists(RUN_FILE): return
     d = json.load(open(RUN_FILE, encoding="utf-8"))
     for key, env in (("redo", "REDO_LAST"), ("long_count", "LONG_COUNT"), ("long_times", "LONG_TIMES"),
-                     ("short_time", "SHORT_TIME"), ("ba1_set", "BA1_SET")):
+                     ("short_time", "SHORT_TIME"), ("short_times", "SHORT_TIMES"), ("ba1_set", "BA1_SET")):
         v = d.get(key)
         if v in (None, ""): continue
         os.environ[env] = json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else str(v)
@@ -150,12 +158,16 @@ def plan():
         # सभी लंबे वीडियो ~90 मिनट के वन-शॉट (DAILY_STORY=1 हो तो हर तीसरा कहानी)
         kind = "story" if os.environ.get("DAILY_STORY") == "1" and (i + 1) % 3 == 0 else "oneshot"
         jobs.append({"n": k + 1, "kind": kind, "topic": st["topics"][i % len(st["topics"])], "publish": t})
-    jobs.append({"n": need, "kind": "short", "topic": st["topics"][(st["i"] + len(LONG)) % len(st["topics"])],
-                 "publish": SHORT})
+    if os.environ.get("NEWS_SHORTS", "1") == "1":
+        for k, (cat, t) in enumerate(zip(newsshorts.ORDER, news_times())):
+            jobs.append({"n": len(LONG) + 1 + k, "kind": "news", "cat": cat, "topic": newsshorts.CATS[cat]["label"], "publish": t})
+    else:
+        jobs.append({"n": need, "kind": "short", "topic": st["topics"][(st["i"] + len(LONG)) % len(st["topics"])],
+                     "publish": SHORT})
     st["i"] += need; st["last"] = today; st["last_ts"] = now; bot.save_daily()
     if st.get("on", True):
-        bot.send(bot.OWNER, f"⏰ आज ({today}) के {need} वीडियो बन रहे हैं:\n" +
-                 "\n".join(f"{j['n']}. {j['topic']} — {'Short' if j['kind']=='short' else 'कहानी' if j['kind']=='story' else 'वन-शॉट'} · {j['publish']} बजे Public" for j in jobs))
+        bot.send(bot.OWNER, f"⏰ आज ({today}) के {len(jobs)} वीडियो बन रहे हैं:\n" +
+                 "\n".join(f"{j['n']}. {j['topic']} — {'Short' if j['kind'] in ('short', 'news') else 'कहानी' if j['kind']=='story' else 'वन-शॉट'} · {j['publish']} बजे Public" for j in jobs))
     else:
         jobs = []
     out = os.environ.get("GITHUB_OUTPUT")
@@ -193,12 +205,14 @@ def make(job):
     autopilot.state()["publish"] = job["publish"]            # सिर्फ़ इस runner के लिए (सहेजते नहीं)
     # लंबे वीडियो एक साथ AI पर न टूटें: दूसरा लंबा कुछ मिनट बाद शुरू (मिनट-वाली rate limit से बचाव)
     stag = float(os.environ.get("LONG_STAGGER_MIN", "0") or 0)
-    if job["kind"] != "short" and stag > 0 and job.get("n", 1) > 1:
+    if job["kind"] not in ("short", "news") and stag > 0 and job.get("n", 1) > 1:
         import time; time.sleep(min(30, stag * (job["n"] - 1)) * 60)
     chat = bot.OWNER
     if job.get("level"):                                       # BA सिलेबस वाला स्तर make_oneshot तक पहुँचाओ
         _mo = media.make_oneshot
         media.make_oneshot = lambda ai, topic, **kw: _mo(ai, topic, **{"level": job["level"], **kw})
+    if job["kind"] == "news":
+        return make_news(job)
     if job["kind"] != "short":
         r = bot.produce(chat, job["kind"], job["topic"], auto=True)
         if job["kind"] == "oneshot":
@@ -211,6 +225,20 @@ def make(job):
     title = f"{sc['title']} #Shorts"
     desc = f"{topic} पर 5 सवालों का क्विज़। कितने सही हुए? कमेंट में बताइए।\n#SmartExamAcademy #GKQuiz #Shorts"
     tags = [topic, "Smart Exam Academy", "GK Quiz"]
+    fid = bot.send_file(chat, out, "sendVideo", "video", f"📱 {title}"[:1000], always_drive=True, name=bot.vname(title))
+    e = vlib.add(out, title, fid, desc, tags, shorts=True)
+    if autopilot.state()["on"] and youtube.ready(): bot.do_upload(chat, e, auto=True)
+
+
+def make_news(job):
+    """अपडेट Short: समय बीत चुका हो (बैच देर से चला) तो अगले दिन नहीं — बनते ही Public, ताकि तारीख़ें ताज़ा रहें।"""
+    chat = bot.OWNER
+    h, m = map(int, job["publish"].split(":"))
+    n = autopilot.now(); t = n.replace(hour=h, minute=m, second=0, microsecond=0)
+    if t - n < dt.timedelta(minutes=20): autopilot.state()["publish"] = ""
+    bot.send(chat, f"📱 आज का Short: {job['topic']}")
+    out, s = newsshorts.make(bot.gemini, job["cat"])
+    title, desc, tags = newsshorts.meta(s)
     fid = bot.send_file(chat, out, "sendVideo", "video", f"📱 {title}"[:1000], always_drive=True, name=bot.vname(title))
     e = vlib.add(out, title, fid, desc, tags, shorts=True)
     if autopilot.state()["on"] and youtube.ready(): bot.do_upload(chat, e, auto=True)
