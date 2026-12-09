@@ -77,3 +77,7 @@
 दिन 13 (07-12-2026): काम 12 Academy app (Firebase) — पूरा
 - नया academy_admin.py: /academy note|test|notice ... से पहले सिर्फ़ ड्राफ़्ट (Drive academy_drafts.json); /academy publish N के बाद "हाँ प्रकाशित" (Live) या "हाँ छिपा के" (Hidden) लिखने पर ही Realtime DB (materials_v3 / announcements_v3) में नई प्रविष्टि — admin पैनल जैसा schema।
 - subject app में पहले से हो तभी (नया नहीं बनता), duplicate link नहीं, कुछ मिटता/बदलता नहीं; /academy subjects BA। Secrets: FIREBASE_DB_SECRET या FIREBASE_SA_JSON (bot.yml env + google-auth)। skills/academy-app.md, tests/test_academy_admin.py।
+
+दिन 14 (08-12-2026): काम 13 ख़ुद को सुधारना — पूरा
+- नया selfheal.py: हर error पर traceback पढ़कर हिंदी में कारण + सुझाव (13 जाने-पहचाने पैटर्न, वरना AI), token/secret '***' करके; सीख Drive lessons.json में, दोहराने पर सिर्फ़ गिनती।
+- bot.py के except में जुड़ा; /lessons से सूची; agent.skills_for() में हाल की सीख जुड़ती है (10 मिनट cache)। skills/self-heal.md, tests/test_selfheal.py (5 टेस्ट)। (काम 14 आवाज़ बाक़ी है।)
