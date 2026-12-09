@@ -100,6 +100,13 @@ def skills_for(text):
         kws = [k.strip().lower() for k in first.replace("keywords:", "").split(",") if k.strip()]
         if first.startswith("keywords:") and any(k in text.lower() for k in kws):
             out.append(rest.strip())
+    try:
+        import selfheal, gdrive
+        if gdrive.enabled():
+            l = selfheal.recent(gdrive)
+            if l: out.append(l)
+    except Exception:
+        pass
     return "\n\n".join(out)[:9000]
 
 
