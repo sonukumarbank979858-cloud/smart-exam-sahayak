@@ -15,7 +15,7 @@ permissions:
   models: read      # GitHub Models (मुफ़्त AI बैकअप) के लिए
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
