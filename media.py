@@ -441,7 +441,14 @@ def slide_image(s, out, theme=None, view=None):
     if IMG_MODE == "ai3d":
         try:
             subj = slide_subject(s)
-            if subj and get_image(subj, out, wiki=False, blank=False, style=AI3D_STYLE) and os.path.getsize(out) > 1000:
+            style = AI3D_STYLE
+            try:                                            # प्रीमियम थीम: पृष्ठभूमि उसी विषय-रंग की, ताकि तस्वीर स्लाइड में घुल जाए
+                import slidethemes
+                pb = slidethemes.get(theme or s.get("_theme")).get("pic_bg") if (theme or s.get("_theme")) else None
+                if pb: style = AI3D_STYLE.replace("plain solid dark navy blue background (#0e2048)", pb) + \
+                    ", object placed in the right-center of the frame, cinematic rim light, premium glossy look"
+            except Exception: pass
+            if subj and get_image(subj, out, wiki=False, blank=False, style=style) and os.path.getsize(out) > 1000:
                 s["pic_source"] = "ai3d"; s.setdefault("pic_info", {})[view or "q"] = {"src": "ai3d", "entity": subj}
                 return out
         except Exception as e:

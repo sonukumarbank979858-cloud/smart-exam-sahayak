@@ -102,9 +102,13 @@ def geom(t):
     return dict(x=48, w=690, top=128, lim=BAR_Y - 12)
 
 
+SPLIT = (560, 0, 720)               # प्रीमियम: दाएँ बड़ी तस्वीर (x, y, आकार), बाएँ की ओर घुलती
+
+
 def pic_pos(t):
     """(x, y, आकार, तैरना?) — डिज़ाइन (720p) के माप में।"""
     if t["layout"] == "card": return CARD[0], CARD[1], CARD[2], False
+    if t["layout"] == "split": return SPLIT[0], SPLIT[1], SPLIT[2], False
     cx, cy, _ = RING
     return cx - PIC // 2, cy - PIC // 2, PIC, True
 
@@ -124,6 +128,9 @@ def _bg(t=None):
     t = t or _st.get()
     key = ("bg", t["key"])
     if key in _strip: return _strip[key].copy()
+    if t["layout"] == "split":
+        _strip[key] = _bg_split(t)
+        return _strip[key].copy()
     img = Image.new("RGBA", (OW, OH))
     rd = ImageDraw.Draw(img)
     a, b = _st._c(t["bg"][0]), _st._c(t["bg"][1])
@@ -261,6 +268,27 @@ def _bg(t=None):
     return img.copy()
 
 
+def _bg_split(t):
+    """प्रीमियम पृष्ठभूमि: बाएँ→दाएँ ढलान, नीचे-बाएँ विषय-रंग की चमक, हल्की तिरछी रोशनी, बाएँ पट्टी।"""
+    a, b = _st._c(t["bg"][0]), _st._c(t["bg"][1])
+    g = Image.linear_gradient("L").rotate(90).resize((OW, OH))
+    img = Image.composite(Image.new("RGBA", (OW, OH), a + (255,)), Image.new("RGBA", (OW, OH), b + (255,)), g)
+    _layer(img, lambda d: d.ellipse((-300, 360, 440, 1080), fill=_rgba(t["acc"], 46)), 100)
+    _layer(img, lambda d: d.ellipse((300, -260, 900, 260), fill=_rgba(t["acc2"], 26)), 110)
+    def rays(d):
+        for i, x in enumerate((120, 260, 420)):
+            d.polygon([(x, 0), (x + 60, 0), (x - 160, BAR_Y), (x - 220, BAR_Y)], fill=(255, 255, 255, 6 + 2 * i))
+    _layer(img, rays, 6)
+    def dots(d):
+        for gx in range(470, 560, 18):
+            for gy in range(96, 220, 18): d.ellipse((gx - 1.5, gy - 1.5, gx + 1.5, gy + 1.5), fill=_rgba(t["acc"], 70))
+    _layer(img, dots)
+    d = _SD(img)
+    d.rectangle((0, 0, 10, BAR_Y), fill=t["acc"])
+    d.rectangle((10, 0, 13, BAR_Y), fill=t["acc2"])
+    return img
+
+
 def _clip(d, text, f, maxw):
     """चौड़ाई से बड़ा हो तो शब्द पर काटकर '…' लगाओ।"""
     text = str(text or "")
@@ -302,6 +330,19 @@ def _chrome(img, chapter, part, t=None, slide=None, rv=None):
         fs = font(17, "hi", "SemiBold")
         ch = _clip(d, chapter, fs, 880)
         d.text((26, 54), ch, font=fs, fill=t["sub"])
+    elif t["layout"] == "split":
+        fb = font(22, "en")
+        d.text((40, 16), "SMART EXAM ACADEMY", font=fb, fill=t["acc"])
+        x = 40 + d.textlength("SMART EXAM ACADEMY", font=fb) + 16
+        d.rectangle((x, 24, x + 3, 46), fill=t["acc2"])
+        fs = font(21, "hi", "Bold")
+        d.text((x + 16, 14), _clip(d, chapter, fs, 760 - x - 16), font=fs, fill=t["sub"])
+        if part:
+            fp = font(22, "hi", "Bold")
+            pt = _clip(d, part, fp, 520)
+            w = d.textlength(pt, font=fp)
+            d.rounded_rectangle((40, 70, 40 + w + 40, 110), 20, fill=t["chip_bg"])
+            d.text((60, 72), pt, font=fp, fill=t["chip_fg"])
     else:
         bar, line = t.get("top_bar", ("#9b1b22", "#e8b923"))
         d.rounded_rectangle((20, 12, 1260, 62), 14, fill=bar, outline=line, width=2)
@@ -515,6 +556,19 @@ def render(slide, chapter, out, rv=None):
         x0 = (PANEL[0] + PANEL[2]) / 2 - 280 if card else 50
         d.line((x0, y + 10, x0 + 560, y + 10), fill=t["dot"], width=4)
         if card: tip_text = "तो चलिए शुरू करते हैं"
+    elif k == "term" and t["layout"] == "split":         # प्रीमियम: English ऊपर, बड़ा हिंदी शब्द नीचे, छोटी रंगीन रेखा
+        en, hi = slide.get("en", ""), slide.get("hi", "") or slide.get("heading", "")
+        y = g["top"] - 6
+        if en:
+            fe, en_ = _fit(d, en, 38, Wd, 26, "en", "Bold")
+            d.text((X, y), en_, font=fe, fill=t["acc"]); y += 54
+        fh = font(64, "hi")
+        hl = wrap(d, hi, fh, Wd)
+        if len(hl) > 1: fh = font(52, "hi"); hl = wrap(d, hi, fh, Wd)
+        for ln in hl[:2]:
+            d.text((X, y), ln, font=fh, fill=t["text"]); y += 74 if fh.size >= font(64, "hi").size else 62
+        d.rounded_rectangle((X, y + 8, X + 120, y + 14), 3, fill=t["acc2"])
+        _bullets_t(d, t, pts[:n], y + 32, lim, g, cur=cur)
     elif k == "term":
         x, y = X, g["top"] + (6 if card else 0)
         fe, fh = font(50, "en"), font(58, "hi")
@@ -673,6 +727,12 @@ def _mask(t):
         q = P(CARD[2]); m = Image.new("L", (q, q), 0)
         ImageDraw.Draw(m).rounded_rectangle((0, 0, q - 1, q - 1), P(14), fill=255)
         return q, m
+    if t["layout"] == "split":                       # बाएँ 30% पारदर्शी → 62% तक पूरी तस्वीर (पाठ कभी नहीं ढकता)
+        q = P(SPLIT[2])
+        g = Image.linear_gradient("L").rotate(90).resize((q, q))
+        m = g.point(lambda v: 0 if v < 77 else min(255, int((v - 77) * 255 / 81)))
+        top = Image.linear_gradient("L").resize((q, q)).point(lambda v: min(255, v * 8))   # ऊपर हल्का घुलना
+        return q, ImageChops.multiply(m, top)
     q = P(PIC); m = Image.new("L", (q, q), 0)
     ImageDraw.Draw(m).ellipse((P(18), P(18), q - P(18), q - P(18)), fill=255)
     return q, m.filter(ImageFilter.GaussianBlur(P(14)))

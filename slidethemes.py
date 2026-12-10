@@ -126,6 +126,62 @@ THEMES = {
         top_bar=("#9b1b22", "#e8b923"), hl_wave=False,
         thumb=("#08164a", "#123a8a", (40, 110, 255, 110), "#c8102e", "#d50000")),
 }
+
+
+# ------------------------------------------------------------------ प्रीमियम (v2, 2026-12-10): हर विषय का अपना रंग
+# layout 'split' = दाएँ आधे हिस्से में बड़ी तस्वीर जो बाएँ पैनल में घुल जाती है, बाएँ विषय-रंग की पट्टी,
+# ऊपर पतला हेडर, 'याद रखें' स्टिकी-नोट, 2x2 विकल्प-टाइल। चैनल का डिफ़ॉल्ट अब यही (FORCE_THEME=premium)।
+def _mix(a, b, k):
+    a, b = _c(a), _c(b)
+    return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
+
+
+def _premium(name, subject, bg1, bg2, acc, acc2, txt, sub, pic_bg):
+    o = _mix(bg2, txt, 0.10)
+    return dict(
+        name=name, subject=subject, layout="split", pattern="split", bg=(bg1, bg2), panel=None, panel_line=None,
+        acc=acc, acc2=acc2, pic_bg=pic_bg,
+        brand=acc, chip_bg=acc, chip_fg="#161616", sub=sub, top="#ffffff", series=acc2,
+        text=txt, head=acc, rule=acc2, dot=acc, hl=acc, wave=acc,
+        q_bg=acc2, q_fg="#ffffff", opt_bg=o, opt_line=_mix(o, acc, 0.45), opt_txt=txt,
+        let_bg=acc, let_fg="#161616", cur_bg=_mix(bg1, "#000000", 0.25), cur_line=acc, cur_txt=acc,
+        ok_bg="#1fa65a", ok_line="#c9f7d8", ok_txt="#ffffff", dim_bg=_mix(bg1, o, 0.5), dim_line=_mix(o, "#808080", 0.2),
+        dim_txt=_mix(sub, bg1, 0.45), ans_chip="#1fa65a", ans_big="#ffffff", tip_bg=o, tip_line=acc, tip_txt=txt,
+        tip_ok="#1fa65a", rem_bg=acc, rem_label=_mix(acc, "#000000", 0.7), rem_txt="#161616", frame=acc,
+        bar=_mix(bg1, "#000000", 0.55), block=acc, block_txt="#161616", tick_txt=txt, ring=acc, deco=acc,
+        hl_wave=True, thumb=(bg1, bg2, _c(acc) + (90,), acc2, acc2))
+
+
+PREMIUM = {
+    "p_itihas":  _premium("इतिहास (प्रीमियम सुनहरा)", "इतिहास", "#1a0f07", "#2e1a0b", "#f3b23c", "#d9622b", "#fff4e0", "#e6c99a",
+                          "plain solid very dark brown background (#1f1208)"),
+    "p_rajniti": _premium("राजनीति विज्ञान (प्रीमियम केसरिया-नीला)", "राजनीति विज्ञान", "#06142a", "#0b2446", "#ff9933", "#22b07d",
+                          "#f4f8ff", "#a9c3e3", "plain solid very dark navy background (#081a33)"),
+    "p_bhugol":  _premium("भूगोल (प्रीमियम फ़िरोज़ी)", "भूगोल / पर्यावरण", "#04211f", "#073833", "#35e3c4", "#ff8a3d", "#effffb",
+                          "#9fd9cc", "plain solid very dark teal background (#052b28)"),
+    "p_arth":    _premium("अर्थशास्त्र (प्रीमियम हरा-सुनहरा)", "अर्थशास्त्र / वाणिज्य", "#05180f", "#0a2a1a", "#ffd166", "#3ddc84",
+                          "#f2fff6", "#a6dcbc", "plain solid very dark green background (#072014)"),
+    "p_hindi":   _premium("हिंदी (प्रीमियम मैरून)", "हिंदी साहित्य / व्याकरण", "#22060d", "#3d0c18", "#ffcf5c", "#ff5d73", "#fff3e6",
+                          "#f0b9b9", "plain solid very dark maroon background (#2c0811)"),
+    "p_vigyan":  _premium("विज्ञान (प्रीमियम बैंगनी)", "भौतिकी / रसायन / जीव विज्ञान", "#140a2e", "#26104a", "#ff7ad9", "#7c5cff",
+                          "#f6f0ff", "#c9b8f0", "plain solid very dark purple background (#1a0d38)"),
+    "p_ganit":   _premium("गणित / रीज़निंग (प्रीमियम नीला)", "गणित / रीज़निंग", "#071a33", "#0c2a52", "#4fc3ff", "#ffb020", "#f0f8ff",
+                          "#a8c8e8", "plain solid very dark blue background (#0a1f3d)"),
+    "p_gk":      _premium("सामान्य ज्ञान (प्रीमियम)", "सामान्य ज्ञान / अन्य", "#0e0f2a", "#1c1d48", "#ffc83d", "#ff5a5f", "#ffffff",
+                          "#b9bde6", "plain solid very dark indigo background (#12133a)"),
+}
+THEMES.update(PREMIUM)
+GEO = r"भूगोल|geograph|पृथ्वी|\bearth\b|सौरमंडल|solar|ग्रह|planet|जलवायु|climate|मानसून|monsoon|नदी|नदियाँ|river|पर्वत|mountain|" \
+      r"मिट्टी|soil|पर्यावरण|environment|प्लेट|भूकंप|ज्वालामुखी|महाद्वीप|महासागर|वायुमंडल|अक्षांश|देशांतर|भू-आकृति|स्थलाकृति"
+P_OF = {"ganit": "p_ganit", "sahitya": "p_hindi", "itihas": "p_itihas", "rajniti": "p_rajniti", "arth": "p_arth",
+        "vigyan": "p_vigyan", "base": "p_gk", "classic": "p_gk"}
+
+
+def premium_of(key, title="", text=""):
+    if key in PREMIUM: return key
+    if key == "vigyan" and re.search(GEO, f"{title} {text}", re.I): return "p_bhugol"
+    return P_OF.get(key, "p_gk")
+
 for _k, _t in THEMES.items():
     for _a, _b in _COMMON.items(): _t.setdefault(_a, _b)
     _t["key"] = _k
@@ -170,6 +226,10 @@ ALIASES = {
     "vigyan": ["vigyan", "विज्ञान", "science", "भूगोल", "geography", "bhugol", "fresh", "ताज़ा"],
     "classic": ["classic", "क्लासिक", "पुरानी", "पुराना", "old", "लाल"],
 }
+
+
+ALIASES["p_bhugol"] = ["p_bhugol", "प्रीमियम भूगोल", "premium geography"]
+ALIASES["p_gk"] = ALIASES.get("p_gk", []) + ["p_gk", "प्रीमियम", "premium"]
 
 
 def get(key=None):
@@ -272,18 +332,26 @@ def set_mode(mode):
 
 def choose(script, ai=None, topic=""):
     """स्क्रिप्ट के लिए थीम तय करो और script['theme'] में लिखो। पहले से हो तो वही।"""
-    force = os.environ.get("FORCE_THEME", "classic")       # चैनल की तय शैली: क्लासिक लाल पट्टी + घेरे में 3D तस्वीर
+    # चैनल की तय शैली (2026-12-10): 'premium' = हर विषय का अपना प्रीमियम रंग (अपने-आप)। किसी थीम का नाम = हमेशा वही।
+    force = os.environ.get("FORCE_THEME", "premium")
     if force in THEMES:
         script["theme"], script["theme_why"] = force, "चैनल की तय शैली"
         return force
-    if script.get("theme") in THEMES: return script["theme"]
+    if script.get("theme") in THEMES:
+        if force == "premium" and script["theme"] not in PREMIUM:
+            script["theme"] = premium_of(script["theme"], script.get("title", ""), script_text(script))
+        return script["theme"]
     mode = pref().get("mode", "auto")
-    if mode in THEMES:
+    head = f"{script.get('title', '')} {topic or script.get('chapter_label', '') or script.get('topic', '')}"
+    if mode in THEMES and (force != "premium" or mode in PREMIUM):
         key, why = mode, "आपकी चुनी थीम"
     else:
         key = detect(script.get("title", ""), topic or script.get("chapter_label", "") or script.get("topic", ""),
                      script_text(script), ai)
         why = "विषय से अपने-आप"
+    if force == "premium" and key not in PREMIUM:
+        key = premium_of(key, head, script_text(script))
+        why += " · प्रीमियम"
     script["theme"], script["theme_why"] = key, why
     return key
 
