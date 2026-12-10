@@ -28,6 +28,7 @@ on:
     paths: [".github/daily-run.json"]
   schedule:
     - cron: "40 0 * * *"    # रोज़ 06:10 IST (AI की रोज़ की सीमा 05:30 IST पर नई होती है)
+    - cron: "30 8 * * *"    # बैकअप 14:00 IST: सुबह वाला न चला/छूटा हो तो (18 घंटे वाला नियम दोहराव रोकता है)
 concurrency:
   group: daily6
   cancel-in-progress: false
