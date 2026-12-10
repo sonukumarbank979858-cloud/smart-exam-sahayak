@@ -121,7 +121,7 @@ def push_inputs():
     if os.environ.get("GITHUB_EVENT_NAME") != "push" or not os.path.exists(RUN_FILE): return
     d = json.load(open(RUN_FILE, encoding="utf-8"))
     for key, env in (("redo", "REDO_LAST"), ("long_count", "LONG_COUNT"), ("long_times", "LONG_TIMES"),
-                     ("short_time", "SHORT_TIME"), ("short_times", "SHORT_TIMES"), ("ba1_set", "BA1_SET")):
+                     ("short_time", "SHORT_TIME"), ("short_times", "SHORT_TIMES"), ("x3d_times", "X3D_TIMES"), ("ba1_set", "BA1_SET")):
         v = d.get(key)
         if v in (None, ""): continue
         os.environ[env] = json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else str(v)
