@@ -203,6 +203,7 @@ def pending_remove(topic):
 
 def make(job):
     autopilot.state()["publish"] = job["publish"]            # सिर्फ़ इस runner के लिए (सहेजते नहीं)
+    os.environ["JOB_N"] = str(job.get("n", ""))             # custom_thumbs/<तारीख>_<n>.jpg पहचानने को
     # लंबे वीडियो एक साथ AI पर न टूटें: दूसरा लंबा कुछ मिनट बाद शुरू (मिनट-वाली rate limit से बचाव)
     stag = float(os.environ.get("LONG_STAGGER_MIN", "0") or 0)
     if job["kind"] not in ("short", "news") and stag > 0 and job.get("n", 1) > 1:

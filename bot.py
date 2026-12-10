@@ -200,6 +200,31 @@ def deliver_video(chat, sc, path, caption):
         send_file(chat, p, "sendVideo", "video", f"{caption} (भाग {k}/{len(parts)})"[:1000])
 
 
+def custom_thumb(wd):
+    """रेपो के custom_thumbs/<आज की तारीख IST>_<JOB_N>.jpg|png (Hark AI Studio से बनाकर रखता है) → 1280×720 JPEG (<2 MB)।
+    न मिले तो None (बॉट अपना थंबनेल लगाएगा)।"""
+    n = os.environ.get("JOB_N")
+    if not n: return None
+    day = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+    repo = os.environ.get("GITHUB_REPOSITORY", "sonukumarbank979858-cloud/smart-exam-sahayak")
+    H = {"Accept": "application/vnd.github.raw"}
+    if os.environ.get("GITHUB_TOKEN"): H["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    for ext in ("jpg", "png", "jpeg"):
+        try:
+            r = requests.get(f"https://api.github.com/repos/{repo}/contents/custom_thumbs/{day}_{n}.{ext}", headers=H, timeout=30)
+            if not r.ok or len(r.content) < 5000: continue
+            import io; from PIL import Image, ImageOps
+            im = ImageOps.fit(Image.open(io.BytesIO(r.content)).convert("RGB"), (1280, 720), Image.LANCZOS)
+            out = f"{wd}/thumb_custom.jpg"
+            for q in (92, 85, 75):
+                im.save(out, "JPEG", quality=q, optimize=True)
+                if os.path.getsize(out) < 1_900_000: break
+            print("custom thumb:", day, n, ext, flush=True)
+            return out
+        except Exception: traceback.print_exc()
+    return None
+
+
 def produce(chat, kind, topic, n=None, auto=False):
     """kind: story | oneshot | slides. Makes video + thumbnail + YouTube text, sends to Telegram/Drive."""
     say = lambda t: send(chat, t)
@@ -236,6 +261,8 @@ def produce(chat, kind, topic, n=None, auto=False):
         badge = __import__("thumb").badge_text(topic, series) or None   # None = AI के बताए विषय से
         th = media.thumbnail_pro(gemini, topic, title, wd, kind, badge=badge, theme=sc.get("theme"), series=series)
         thumbs = [p for p in [th, f"{wd}/thumb2.jpg", f"{wd}/thumb3.jpg"] if p and os.path.exists(p)]
+        ct = custom_thumb(wd)                       # Hark का AI Studio वाला थंबनेल (custom_thumbs/तारीख_n.jpg) हो तो वही पहला
+        if ct: th = ct; thumbs = [ct] + thumbs[:2]
         send_thumbs(chat, thumbs)
     except Exception as e: say(f"थंबनेल नहीं बना: {e}")
     meta = media.youtube_meta(gemini, title, topic)
