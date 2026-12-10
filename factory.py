@@ -7,7 +7,7 @@ workflow: .github/workflows/daily6.yml
 """
 import json, os, sys, traceback
 import datetime as dt
-import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts, newsshorts
+import bot, media, gdrive, youtube, autopilot, vlib, agent, shorts, newsshorts, explainer3d
 
 DEFAULT_LONG_TIMES = ["17:00", "20:00", "21:00", "15:00", "13:00"]   # लंबे वीडियो किस समय Public हों (IST); बैच 06:10 IST पर शुरू
 DEFAULT_SHORT_TIME = "12:30"
@@ -35,6 +35,12 @@ def short_time():
 
 # रोज़ 4 अपडेट Shorts: नौकरी, स्कॉलरशिप, एडमिशन, मोटिवेशन (ताज़ा ख़बरों की तारीख़ों के साथ)। NEWS_SHORTS=0 → पुराना 1 क्विज़ Short
 DEFAULT_NEWS_TIMES = ["08:00", "12:30", "16:00", "19:00"]
+DEFAULT_X3D_TIMES = ["12:30", "19:00"]
+def x3d_times():
+    raw = [x for x in (os.environ.get("X3D_TIMES") or "").split(",") if x.strip()]
+    t = [_hhmm(x) for x in raw] or list(DEFAULT_X3D_TIMES)
+    return (t + DEFAULT_X3D_TIMES[len(t):])[:2]
+
 def news_times():
     raw = [x for x in (os.environ.get("SHORT_TIMES") or "").split(",") if x.strip()]
     t = [_hhmm(x) for x in raw] or list(DEFAULT_NEWS_TIMES)
@@ -158,7 +164,13 @@ def plan():
         # सभी लंबे वीडियो ~90 मिनट के वन-शॉट (DAILY_STORY=1 हो तो हर तीसरा कहानी)
         kind = "story" if os.environ.get("DAILY_STORY") == "1" and (i + 1) % 3 == 0 else "oneshot"
         jobs.append({"n": k + 1, "kind": kind, "topic": st["topics"][i % len(st["topics"])], "publish": t})
-    if os.environ.get("NEWS_SHORTS", "1") == "1":
+    nx = int(os.environ.get("X3D_SHORTS", "2") or 0)
+    if nx > 0:                                                 # रोज़ 1-2 3D-एनिमेशन वाले "कैसे/क्यों" Shorts (न्यूज़ Shorts की जगह)
+        done = st.setdefault("x3d_done", [])
+        for k, (topic, t) in enumerate(zip(explainer3d.pick_topics(agent.simple, done, min(nx, 2)), x3d_times())):
+            done.append(topic)
+            jobs.append({"n": len(LONG) + 1 + k, "kind": "x3d", "topic": topic, "publish": t})
+    elif os.environ.get("NEWS_SHORTS", "0") == "1":
         for k, (cat, t) in enumerate(zip(newsshorts.ORDER, news_times())):
             jobs.append({"n": len(LONG) + 1 + k, "kind": "news", "cat": cat, "topic": newsshorts.CATS[cat]["label"], "publish": t})
     else:
@@ -167,7 +179,7 @@ def plan():
     st["i"] += need; st["last"] = today; st["last_ts"] = now; bot.save_daily()
     if st.get("on", True):
         bot.send(bot.OWNER, f"⏰ आज ({today}) के {len(jobs)} वीडियो बन रहे हैं:\n" +
-                 "\n".join(f"{j['n']}. {j['topic']} — {'Short' if j['kind'] in ('short', 'news') else 'कहानी' if j['kind']=='story' else 'वन-शॉट'} · {j['publish']} बजे Public" for j in jobs))
+                 "\n".join(f"{j['n']}. {j['topic']} — {'3D Short' if j['kind'] == 'x3d' else 'Short' if j['kind'] in ('short', 'news') else 'कहानी' if j['kind']=='story' else 'वन-शॉट'} · {j['publish']} बजे Public" for j in jobs))
     else:
         jobs = []
     out = os.environ.get("GITHUB_OUTPUT")
@@ -206,7 +218,7 @@ def make(job):
     os.environ["JOB_N"] = str(job.get("n", ""))             # custom_thumbs/<तारीख>_<n>.jpg पहचानने को
     # लंबे वीडियो एक साथ AI पर न टूटें: दूसरा लंबा कुछ मिनट बाद शुरू (मिनट-वाली rate limit से बचाव)
     stag = float(os.environ.get("LONG_STAGGER_MIN", "0") or 0)
-    if job["kind"] not in ("short", "news") and stag > 0 and job.get("n", 1) > 1:
+    if job["kind"] not in ("short", "news", "x3d") and stag > 0 and job.get("n", 1) > 1:
         import time; time.sleep(min(30, stag * (job["n"] - 1)) * 60)
     chat = bot.OWNER
     if job.get("level"):                                       # BA सिलेबस वाला स्तर make_oneshot तक पहुँचाओ
@@ -214,6 +226,8 @@ def make(job):
         media.make_oneshot = lambda ai, topic, **kw: _mo(ai, topic, **{"level": job["level"], **kw})
     if job["kind"] == "news":
         return make_news(job)
+    if job["kind"] == "x3d":
+        return make_x3d(job)
     if job["kind"] != "short":
         r = bot.produce(chat, job["kind"], job["topic"], auto=True)
         if job["kind"] == "oneshot":
@@ -227,6 +241,20 @@ def make(job):
     desc = f"{topic} पर 5 सवालों का क्विज़। कितने सही हुए? कमेंट में बताइए।\n#SmartExamAcademy #GKQuiz #Shorts"
     tags = [topic, "Smart Exam Academy", "GK Quiz"]
     fid = bot.send_file(chat, out, "sendVideo", "video", f"📱 {title}"[:1000], always_drive=True, name=bot.vname(title))
+    e = vlib.add(out, title, fid, desc, tags, shorts=True)
+    if autopilot.state()["on"] and youtube.ready(): bot.do_upload(chat, e, auto=True)
+
+
+def make_x3d(job):
+    """3D-एनिमेशन Short: समय बीत चुका हो तो बनते ही Public।"""
+    chat = bot.OWNER
+    h, m = map(int, job["publish"].split(":"))
+    n = autopilot.now(); t = n.replace(hour=h, minute=m, second=0, microsecond=0)
+    if t - n < dt.timedelta(minutes=20): autopilot.state()["publish"] = ""
+    bot.send(chat, f"🎬 आज का 3D Short: {job['topic']}")
+    out, s = explainer3d.make(agent.simple, job["topic"], wd=f"/tmp/x3d_{job.get('n', 0)}")
+    title, desc, tags = explainer3d.meta(s)
+    fid = bot.send_file(chat, out, "sendVideo", "video", f"🎬 {title}"[:1000], always_drive=True, name=bot.vname(title))
     e = vlib.add(out, title, fid, desc, tags, shorts=True)
     if autopilot.state()["on"] and youtube.ready(): bot.do_upload(chat, e, auto=True)
 
