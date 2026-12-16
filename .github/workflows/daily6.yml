@@ -77,7 +77,7 @@ jobs:
   make:
     needs: plan
     if: ${{ needs.plan.outputs.jobs != '[]' && needs.plan.outputs.jobs != '' }}
-        runs-on: [self-hosted, lns-agent-in]
+    runs-on: [self-hosted, lns-agent-in]
     timeout-minutes: 355
     strategy:
       fail-fast: false
