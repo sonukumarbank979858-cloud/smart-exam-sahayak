@@ -15,7 +15,7 @@ permissions:
   models: read      # GitHub Models (मुफ़्त AI बैकअप) के लिए
 jobs:
   run:
-        runs-on: [self-hosted, lns-agent-in]
+    runs-on: [self-hosted, lns-agent-in]
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
