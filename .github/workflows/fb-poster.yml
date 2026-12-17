@@ -1,0 +1,40 @@
+name: deploy-smart-exam-fb-poster
+on:
+  push:
+    branches: [fb-poster]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: [self-hosted, lns-agent-in]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bot and credentials
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.FBP_TELEGRAM_BOT_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.FBP_GEMINI_API_KEY }}
+          FB_PAGE_ID: "1555414967649026"
+          FB_PAGE_TOKEN: ${{ secrets.FBP_PAGE_TOKEN }}
+        run: |
+          set -e
+          D=$HOME/smart-exam-fb; C=$D/credentials
+          mkdir -p $C; chmod 700 $C
+          cp fb-poster/fb_poster.py $D/
+          for k in TELEGRAM_BOT_TOKEN GEMINI_API_KEY FB_PAGE_ID FB_PAGE_TOKEN; do
+            printf '%s' "${!k}" > $C/$k; chmod 600 $C/$k
+          done
+          [ -s $C/PAIR_CODE ] || python3 -c "import secrets;print(secrets.token_hex(3),end='')" > $C/PAIR_CODE
+          cat > $D/run.sh <<'S'
+          #!/bin/bash
+          export FB_CRED_DIR=$HOME/smart-exam-fb/credentials FB_DB=$HOME/smart-exam-fb/poster.sqlite
+          while true; do python3 $HOME/smart-exam-fb/fb_poster.py >> $HOME/smart-exam-fb/log.txt 2>&1; sleep 30; done
+          S
+          chmod +x $D/run.sh
+      - name: Start (keeps running after the job)
+        run: |
+          D=$HOME/smart-exam-fb
+          pkill -f smart-exam-fb/run.sh || true
+          pkill -f smart-exam-fb/fb_poster.py || true
+          RUNNER_TRACKING_ID="" setsid nohup $D/run.sh >/dev/null 2>&1 < /dev/null &
+          (crontab -l 2>/dev/null | grep -v smart-exam-fb; echo "@reboot $D/run.sh") | crontab -
+          sleep 5; pgrep -f smart-exam-fb/fb_poster.py >/dev/null && echo "running"
+          if [ -s $D/credentials/TELEGRAM_CHAT_ID ]; then echo "paired"; else echo "PAIR: send /fbpair $(cat $D/credentials/PAIR_CODE) to the bot"; fi
