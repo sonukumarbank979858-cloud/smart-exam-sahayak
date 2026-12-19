@@ -569,6 +569,27 @@ def remember_sc(chat, sc):
         if gdrive.enabled(): gdrive.write_json("last_script.json", sc)
     except Exception: traceback.print_exc()
 
+def revoice(chat, name):
+    """पिछली स्क्रिप्ट वही रखकर सिर्फ़ आवाज़ बदलकर वीडियो दोबारा बनाना (Supertonic की 10 आवाज़ें)।"""
+    code = media.ST_NAMES.get(name)
+    if not code:
+        return send(chat, "🎙 किस आवाज़ में? लिखिए, जैसे: आवाज़ बदलो वीर\nआवाज़ें: " + media.ST_LIST)
+    sc = LAST_SC.get(chat)
+    if not sc and gdrive.enabled():
+        try: sc = gdrive.read_json("last_script.json")
+        except Exception: traceback.print_exc()
+    media.ST_VOICE = code          # आगे के वीडियो भी इसी आवाज़ में (इस run तक)
+    if not sc: return send(chat, f"✅ आवाज़ {name} चुनी। अभी कोई पिछली स्क्रिप्ट नहीं मिली — अगला वीडियो इसी आवाज़ में बनेगा।")
+    say = lambda t: send(chat, t)
+    say(f"🎙 वही स्क्रिप्ट ({len(sc.get('slides', []))} स्लाइड), नई आवाज़ {name} में वीडियो दोबारा बना रहा हूँ…")
+    try:
+        style = "story" if sc.get("style") == "story" else "slides"
+        path, full, wd = media.make_any_video(sc, style=style, progress=say, shrink=not gdrive.enabled())
+        deliver_video(chat, sc, path, f"🎬 {sc.get('title', '')} — आवाज़: {name}"[:1000])
+    except Exception as e:
+        traceback.print_exc(); say(f"⚠️ आवाज़ बदलकर वीडियो नहीं बना: {e}")
+
+
 def notes_pdf(chat):
     sc = LAST_SC.get(chat)
     if not sc and gdrive.enabled():
@@ -1074,6 +1095,9 @@ def handle(msg):
     if m_news:
         send(chat, "📰 खबरें ला रहा हूँ…")
         return send(chat, news.digest(m_news.group(1).strip())[:4000])
+    m_rv = re.match(r"^(?:/voice|voice|आवाज़|आवाज|awaaz|awaz)\s*(?:बदलो|badlo|change)?\s*(\S*)$", text.strip(), re.I)
+    if m_rv:
+        return revoice(chat, m_rv.group(1).strip().lower())
     if re.match(r"^(/pdf|pdf|नोट्स|/notes|pdf\s*(नोट्स|notes)|notes|नोट्स\s*(बनाओ|banao|pdf))$", text.strip(), re.I):
         return notes_pdf(chat)
     if text.strip() in ("/script", "script", "स्क्रिप्ट", "स्क्रिप्ट भेजो", "स्क्रिप्ट दिखाओ"):
