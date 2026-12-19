@@ -93,8 +93,60 @@ def _say(edge_tts, part, v, p, rate, pitch, volume):
     raise RuntimeError(f"आवाज़ नहीं बनी: {last}")
 
 
+# ---- Supertonic 3 (Veer = M1) — मुख्य आवाज़; मुफ़्त, बिना सीमा, इसी मशीन पर बनती है ----
+SUPERTONIC = os.environ.get("TTS_ENGINE", "supertonic").lower() == "supertonic"
+ST_VOICE = os.environ.get("SUPERTONIC_VOICE", "M1")   # M1 = वीर
+_ST = None
+
+
+def _st_model():
+    global _ST
+    if _ST is None:
+        from supertonic import TTS
+        _ST = TTS(model="supertonic-3", auto_download=True)
+    return _ST
+
+
+def _supertonic(text, out, rate="+0%"):
+    """पूरा टेक्स्ट Supertonic वीर (M1) आवाज़ में -> MP3 (44.1 kHz)।"""
+    import numpy as np
+    m = _st_model()
+    style = m.get_voice_style(ST_VOICE)
+    speed = round(1.05 * (1 + _pct(rate) / 100), 3)
+    speed = max(0.7, min(1.6, speed))
+    gap = None
+    wavs = []
+    for part in _chunks(text, 250):
+        part = part.strip()
+        if not re.search(r"\w", part):
+            continue
+        w, _d = m.synthesize(part, voice_style=style, lang="hi", speed=speed, total_steps=8)
+        w = np.asarray(w, dtype=np.float32).reshape(-1)
+        if gap is None:
+            gap = np.zeros(int(0.22 * 44100), dtype=np.float32)
+        wavs += [w, gap]
+    if not wavs:
+        raise RuntimeError("खाली टेक्स्ट")
+    pcm = (np.clip(np.concatenate(wavs[:-1]), -1, 1) * 32767).astype("<i2")
+    raw = out + ".pcm"
+    open(raw, "wb").write(pcm.tobytes())
+    run(["ffmpeg", "-y", "-f", "s16le", "-ar", "44100", "-ac", "1", "-i", raw,
+         "-c:a", "libmp3lame", "-b:a", "128k", out])
+    os.remove(raw)
+    return out
+
+
 def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
-    """Text -> MP3 in the chosen Hindi voice. Long text is split and joined."""
+    """Text -> MP3. पहले Supertonic वीर (M1); वह किसी वजह से न चले तभी पुराना airvoz/Edge रास्ता।"""
+    if SUPERTONIC:
+        try:
+            _supertonic(text, out, rate)
+            if POLISH:
+                try: polish(out)
+                except Exception as e: print("polish skipped:", e)
+            return out
+        except Exception as e:
+            print("Supertonic नहीं चला, पुरानी आवाज़ पर जा रहा हूँ:", e)
     import edge_tts
     v = VOICES.get(voice.lower(), voice)
     pieces = []
