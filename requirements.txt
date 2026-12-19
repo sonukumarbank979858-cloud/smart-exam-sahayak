@@ -5,3 +5,5 @@ playwright
 Pillow
 json_repair
 google-auth
+supertonic
+numpy
