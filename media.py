@@ -96,6 +96,11 @@ def _say(edge_tts, part, v, p, rate, pitch, volume):
 # ---- Supertonic 3 (Veer = M1) — मुख्य आवाज़; मुफ़्त, बिना सीमा, इसी मशीन पर बनती है ----
 SUPERTONIC = os.environ.get("TTS_ENGINE", "supertonic").lower() == "supertonic"
 ST_VOICE = os.environ.get("SUPERTONIC_VOICE", "M1")   # M1 = वीर
+ST_NAMES = {"veer": "M1", "वीर": "M1", "karan": "M2", "करण": "M2", "mohan": "M3", "मोहन": "M3",
+            "raghav": "M4", "राघव": "M4", "dev": "M5", "देव": "M5", "siya": "F1", "सिया": "F1",
+            "neha": "F2", "नेहा": "F2", "meera": "F3", "मीरा": "F3", "riya": "F4", "रिया": "F4",
+            "tara": "F5", "तारा": "F5"}
+ST_LIST = "वीर, करण, मोहन, राघव, देव (पुरुष) · सिया, नेहा, मीरा, रिया, तारा (महिला)"
 _ST = None
 
 
