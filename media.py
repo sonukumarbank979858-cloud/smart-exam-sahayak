@@ -141,6 +141,46 @@ def _supertonic(text, out, rate="+0%"):
     return out
 
 
+# ---- Chirp HD+ (सोनू की अपनी साइट smartawaaz.me का सर्वर, Google Chirp 3 HD) — Supertonic न चले तो ----
+CHIRP_URL = os.environ.get("CHIRP_URL", "https://sonu-awaaz.vercel.app/api/gcloud")
+CHIRP_VOICE = os.environ.get("CHIRP_VOICE", "hi-IN-Chirp3-HD-Charon")
+
+
+def _chirp(text, out, rate="+0%"):
+    """टेक्स्ट -> MP3, सोनू के Chirp HD+ सर्वर से (PIN = secret SONU_TTS_PIN)। 1400 अक्षर प्रति अनुरोध।"""
+    pin = os.environ.get("SONU_TTS_PIN", "").strip()
+    if not pin: raise RuntimeError("SONU_TTS_PIN नहीं है")
+    sp = str(round(max(0.7, min(1.5, 1 + _pct(rate) / 100)), 2))
+    pieces = []
+    for i, part in enumerate(_chunks(text, 1400)):
+        part = part.strip()
+        if not re.search(r"\w", part): continue
+        p = f"{out}.c{i}.mp3"; last = None
+        for attempt in range(4):
+            try:
+                r = requests.post(CHIRP_URL, timeout=120, json={"text": part, "voice": CHIRP_VOICE, "rate": sp, "pin": pin})
+                if r.status_code in (400, 403, 429): raise RuntimeError(f"chirp {r.status_code}: {r.text[:150]}")
+                if r.status_code == 200 and "audio" in r.headers.get("content-type", "") and len(r.content) > 500:
+                    open(p, "wb").write(r.content); last = None; break
+                last = RuntimeError(f"chirp {r.status_code}")
+            except RuntimeError as e:
+                if str(e).startswith("chirp 4"): raise
+                last = e
+            except Exception as e:
+                last = e
+            time.sleep(3 * (attempt + 1))
+        if last: raise last
+        pieces.append(p)
+    if not pieces: raise RuntimeError("खाली टेक्स्ट")
+    if len(pieces) == 1: os.replace(pieces[0], out)
+    else:
+        lst = out + ".ctxt"; open(lst, "w").write("".join(f"file '{os.path.abspath(x)}'\n" for x in pieces))
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c:a", "libmp3lame", "-b:a", "128k", out])
+        for x in pieces: os.remove(x)
+        os.remove(lst)
+    return out
+
+
 def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
     """Text -> MP3. पहले Supertonic वीर (M1); वह किसी वजह से न चले तभी पुराना airvoz/Edge रास्ता।"""
     if SUPERTONIC:
@@ -151,7 +191,16 @@ def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
                 except Exception as e: print("polish skipped:", e)
             return out
         except Exception as e:
-            print("Supertonic नहीं चला, पुरानी आवाज़ पर जा रहा हूँ:", e)
+            print("Supertonic नहीं चला, Chirp HD+ पर जा रहा हूँ:", e)
+    if os.environ.get("SONU_TTS_PIN"):
+        try:
+            _chirp(text, out, rate)
+            if POLISH:
+                try: polish(out)
+                except Exception as e: print("polish skipped:", e)
+            return out
+        except Exception as e:
+            print("Chirp HD+ नहीं चला, पुरानी आवाज़ पर जा रहा हूँ:", e)
     import edge_tts
     v = VOICES.get(voice.lower(), voice)
     pieces = []
