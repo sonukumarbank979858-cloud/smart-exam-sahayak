@@ -182,16 +182,7 @@ def _chirp(text, out, rate="+0%"):
 
 
 def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
-    """Text -> MP3. पहले Supertonic वीर (M1); वह किसी वजह से न चले तभी पुराना airvoz/Edge रास्ता।"""
-    if SUPERTONIC:
-        try:
-            _supertonic(text, out, rate)
-            if POLISH:
-                try: polish(out)
-                except Exception as e: print("polish skipped:", e)
-            return out
-        except Exception as e:
-            print("Supertonic नहीं चला, Chirp HD+ पर जा रहा हूँ:", e)
+    """Text -> MP3. पहले सोनू की Chirp HD+ आवाज़ (smartawaaz, PIN); न चले तो Supertonic वीर, फिर पुराना Edge रास्ता।"""
     if os.environ.get("SONU_TTS_PIN"):
         try:
             _chirp(text, out, rate)
@@ -200,7 +191,16 @@ def tts(text, out, voice="arjun", rate="+0%", pitch="+0Hz", volume="+0%"):
                 except Exception as e: print("polish skipped:", e)
             return out
         except Exception as e:
-            print("Chirp HD+ नहीं चला, पुरानी आवाज़ पर जा रहा हूँ:", e)
+            print("Chirp HD+ नहीं चला, Supertonic पर जा रहा हूँ:", e)
+    if SUPERTONIC:
+        try:
+            _supertonic(text, out, rate)
+            if POLISH:
+                try: polish(out)
+                except Exception as e: print("polish skipped:", e)
+            return out
+        except Exception as e:
+            print("Supertonic भी नहीं चला, पुरानी आवाज़ पर जा रहा हूँ:", e)
     import edge_tts
     v = VOICES.get(voice.lower(), voice)
     pieces = []

@@ -132,7 +132,8 @@ def plan():
     st = bot.daily_state()
     today = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
     LONG = long_times(); SHORT = short_time()
-    need = len(LONG) + 1
+    SHORTS_ON = os.environ.get("SHORTS", "0") == "1"           # 2026-12-21 सोनू: अब Short नहीं, सिर्फ़ लंबे वीडियो (SHORTS=1 से वापस)
+    need = len(LONG) + (1 if SHORTS_ON else 0)
     now = dt.datetime.utcnow().timestamp()
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and now - st.get("last_ts", 0) < 18 * 3600:
         print("पिछला बैच 18 घंटे के अंदर बना था (YouTube कोटा बचाने को यह दौड़ छोड़ी)")
@@ -165,7 +166,9 @@ def plan():
         kind = "story" if os.environ.get("DAILY_STORY") == "1" and (i + 1) % 3 == 0 else "oneshot"
         jobs.append({"n": k + 1, "kind": kind, "topic": st["topics"][i % len(st["topics"])], "publish": t})
     nx = int(os.environ.get("X3D_SHORTS", "2") or 0)
-    if nx > 0:                                                 # रोज़ 1-2 3D-एनिमेशन वाले "कैसे/क्यों" Shorts (न्यूज़ Shorts की जगह)
+    if not SHORTS_ON:
+        pass
+    elif nx > 0:                                                 # रोज़ 1-2 3D-एनिमेशन वाले "कैसे/क्यों" Shorts (न्यूज़ Shorts की जगह)
         done = st.setdefault("x3d_done", [])
         for k, (topic, t) in enumerate(zip(explainer3d.pick_topics(agent.simple, done, min(nx, 2)), x3d_times())):
             done.append(topic)
