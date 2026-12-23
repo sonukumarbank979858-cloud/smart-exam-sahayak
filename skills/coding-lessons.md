@@ -7,35 +7,9 @@ keywords: code, कोड, coding, कोडिंग, program, python, पा�
 
 ## दिन 3 (सार): Kotlin में `?.` null पर रुकता है और `?:` default देता है; `!!` से बचो।
 
-## दिन 4 (04-12-2026): Telegram bot — लंबा जवाब टुकड़ों में भेजना
-- Telegram एक संदेश में अधिकतम 4096 अक्षर लेता है; ज़्यादा भेजोगे तो sendMessage error देगा।
-- जवाब को लाइन की सीमा पर काटो (शब्द/लाइन बीच में न टूटे) और हर टुकड़ा अलग भेजो।
-```python
-def split_msg(text, limit=4096):
-    parts = []
-    while len(text) > limit:
-        cut = text.rfind("\n", 0, limit)
-        if cut <= 0: cut = limit
-        parts.append(text[:cut]); text = text[cut:].lstrip("\n")
-    if text: parts.append(text)
-    return parts
-```
-- आम गलती: text[:4096] से सीधे काटना — बाकी जवाब खो जाता है; और Markdown/HTML tag बीच में कटे तो parse error आता है।
+## दिन 4 (सार): Telegram में 4096 अक्षर की सीमा है; जवाब को लाइन की सीमा पर काटकर टुकड़ों में भेजो।
 
-## दिन 5 (05-12-2026): GitHub Actions — cron, concurrency और secrets
-- `on: schedule: - cron: "30 23 * * *"` UTC में चलता है। भारत (IST) = UTC+5:30, इसलिए यह रोज़ सुबह 5:00 IST है।
-- `concurrency: {group: bot, cancel-in-progress: false}` से एक ही समय में दो run नहीं चलते (bot दो बार शुरू होने से बचता है)।
-- Token/key हमेशा `${{ secrets.NAME }}` से लो; repo public हो तो कोड या लॉग में कभी मत लिखो।
-```yaml
-on:
-  schedule:
-    - cron: "30 23 * * *"
-  workflow_dispatch:
-concurrency:
-  group: bot
-  cancel-in-progress: false
-```
-- आम गलती: cron को IST मान लेना (वह UTC है), और secret को `echo` करके लॉग में छाप देना।
+## दिन 5 (सार): Actions में cron UTC में चलता है, concurrency से दोहरे run रोको, secrets कभी कोड में नहीं।
 
 ## दिन 6 (06-12-2026): SQL — सुरक्षित query (?) और GROUP BY
 - यूज़र का टेक्स्ट कभी f-string से query में मत जोड़ो (SQL injection); `?` placeholder और tuple दो, driver खुद सुरक्षित कर देता है।
@@ -98,3 +72,16 @@ def get_json(url, timeout=10):
         return {"error": "network"}
 ```
 - आम गलती: timeout न देना (bot हमेशा के लिए अटक सकता है) या key को URL/कोड में सीधे लिखकर public repo में डाल देना।
+
+## दिन 10 (24-12-2026): Security — पासवर्ड hash करो, secrets कोड में नहीं
+- पासवर्ड कभी सादा मत रखो; salt के साथ धीमा hash (pbkdf2/bcrypt) रखो। token/पासवर्ड की तुलना `hmac.compare_digest` से करो।
+- API key/token हमेशा environment variable या GitHub Secrets में रखो; public repo में कभी नहीं।
+```python
+import hmac, hashlib, secrets
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(8)
+    return salt, hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 100_000).hex()
+def check(a, b):
+    return hmac.compare_digest(a.encode(), b.encode())
+```
+- आम गलती: md5/sha1 से पासवर्ड hash करना, या key गलती से commit कर देना (commit इतिहास में रह जाती है — तुरंत key बदलो)।
