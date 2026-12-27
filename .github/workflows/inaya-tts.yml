@@ -1,0 +1,37 @@
+name: inaya-tts
+on:
+  workflow_dispatch:
+  push:
+    branches: [inaya-tts]
+    paths: ['inaya/**', '.github/workflows/inaya-tts.yml']
+jobs:
+  deploy:
+    runs-on: [self-hosted, lns-agent-in]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Memory check
+        run: |
+          free -m
+          AV=$(free -m | awk '/Mem:/{print $7}')
+          echo "available MB: $AV"
+          if [ "$AV" -lt 1400 ]; then echo "Not enough free RAM (<1400 MB), stopping to protect other bots"; exit 1; fi
+      - name: Install
+        run: |
+          mkdir -p $HOME/indus-tts
+          cp inaya/server.py inaya/run.sh inaya/setup.sh $HOME/indus-tts/
+          chmod +x $HOME/indus-tts/*.sh
+          bash $HOME/indus-tts/setup.sh
+      - name: Start
+        env:
+          RUNNER_TRACKING_ID: ""
+        run: |
+          pkill -f "indus-tts/run.sh" 2>/dev/null || true
+          cd $HOME/indus-tts
+          setsid nohup bash $HOME/indus-tts/run.sh > /dev/null 2>&1 < /dev/null &
+          ( crontab -l 2>/dev/null | grep -v 'indus-tts/run.sh'; echo "@reboot bash $HOME/indus-tts/run.sh > /dev/null 2>&1" ) | crontab -
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8765/health && break; sleep 5; done
+          sleep 20
+          tail -5 run.log || true
+          tail -5 server.log || true
+          free -m
